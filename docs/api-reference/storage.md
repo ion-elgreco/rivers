@@ -81,6 +81,8 @@ A PostgreSQL URL holds its credentials, so PostgreSQL has no counterpart of this
 
 ## Schema versioning & migration
 
+This section is about the schema of rivers' own database. The version of an asset's stored data is the asset's `schema_version`: see [Asset Migrations](../concepts/migrations.md).
+
 Each persistent database carries a **schema stamp** — the schema version it was last migrated to, plus a `min_reader` and `min_writer` floor (the oldest rivers build allowed to read, and to write, that version). Opening a store checks this stamp against the build's schema version and **refuses an incompatible open instead of silently migrating**.
 
 **The open contract** (`floor ≤ build ≤ version`):
@@ -109,6 +111,7 @@ The reader/writer split lets a write-breaking migration for newer writers run **
 | 15 | A run records when it began to execute | 14, 14 |
 | 16 | The failed partitions of each asset, and their failures by run, are stored in tables of their own; the migration fills them from the events | 14, 16 |
 | 17 | Each asset gets a hold row: runs that materialize partitions of one asset at the same time no longer stop each other | 14, 17 |
+| 18 | The version of the stored data of each asset, and the versions it reached, are stored in tables of their own | 14, 17 |
 
 An **uninitialized** store (no stamp) is bootstrapped by whichever process opens it first — the UI included — so a fresh deployment shows an empty UI without waiting for a code location.
 
@@ -199,6 +202,7 @@ All query methods block the calling thread until the result is ready.
 | `get_latest_materialization(asset_key, partition=None)` | `StoredEvent \| None` |
 | `get_asset_record(asset_key)` | `AssetRecord \| None` |
 | `get_asset_records()` | `list[AssetRecord]` |
+| `get_asset_version(asset_key)` | `AssetVersionRecord \| None` |
 | `compute_staleness()` | `dict[str, tuple[str, list[StaleCause]]]` |
 | `get_assets_by_tag(tag)` | `list[AssetRecord]` |
 | `get_assets_by_kind(kind)` | `list[AssetRecord]` |
@@ -251,6 +255,7 @@ asyncio.run(main())
 | `async_get_latest_materialization(asset_key, partition=None)` | `StoredEvent \| None` |
 | `async_get_asset_record(asset_key)` | `AssetRecord \| None` |
 | `async_get_asset_records()` | `list[AssetRecord]` |
+| `async_get_asset_version(asset_key)` | `AssetVersionRecord \| None` |
 | `async_get_assets_by_tag(tag)` | `list[AssetRecord]` |
 | `async_get_assets_by_kind(kind)` | `list[AssetRecord]` |
 | `async_get_assets_by_group(group)` | `list[AssetRecord]` |
@@ -324,6 +329,28 @@ machine. The run page in the UI shows it.
 !!! note
     Staleness is no longer persisted on `AssetRecord`. Call [`Storage.compute_staleness()`](#compute_staleness) to get the live `(status, causes)` per asset.
 
+### `AssetVersionRecord`
+
+The version of an asset's stored data. Only an asset that declares a `schema_version` above 1 has one, or an asset whose partition keys changed while it had stored data: `get_asset_version` returns `None` for the others.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `asset_key` | `str` | The asset's name. |
+| `applied_version` | `int` | The version of the stored data. |
+| `partitions` | `str \| None` | The partitions definition of the stored data, as JSON. `None` if the asset has no partitions. |
+| `state` | `str` | `"ready"`, `"pending"`, `"draining"`, `"running"`, `"failed"` or `"blocked"`. |
+| `target_version` | `int \| None` | The version that the migration moves the data to. `None` when `state` is `"ready"`. |
+| `reason` | `str \| None` | Why the state is `"failed"` or `"blocked"`. |
+| `started_at` | `int \| None` | Nanosecond timestamp at which the migration began to run. |
+| `run_id` | `str \| None` | The run of the migration. |
+| `backfill_id` | `str \| None` | The backfill of a rebuild. |
+| `owner` | `str \| None` | The daemon that runs the migration. |
+| `lease_expires_at` | `int \| None` | Nanosecond timestamp until which `owner` holds the migration. |
+| `revision` | `int` | 1 for a new record; each write adds 1. |
+| `updated_at` | `int` | Nanosecond timestamp of the last write. |
+
+When a code location registers, an asset whose code declares a higher version than `applied_version` gets `state` `"pending"`. Stored data written before the asset declared a version is at version 1; an asset without stored data starts at its declared version. An asset whose partition keys change while it has stored data gets `state` `"blocked"` until its code declares a higher version (see [Changing the partition keys](../concepts/migrations.md#changing-the-partition-keys)).
+
 ### `StaleCause`
 
 | Field | Type |
@@ -366,14 +393,21 @@ rs.LaunchedBy.schedule("nightly")
 rs.LaunchedBy.sensor("file_sensor")
 rs.LaunchedBy.backfill("bf-2024-q1")
 rs.LaunchedBy.condition()
+rs.LaunchedBy.migration("orders", 3)
 ```
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `kind` | `str` | One of `"manual"`, `"schedule"`, `"sensor"`, `"backfill"`, `"condition"`. |
+| `kind` | `str` | One of `"manual"`, `"schedule"`, `"sensor"`, `"backfill"`, `"condition"`, `"migration"`. |
 | `name` | `str \| None` | Schedule or sensor name (else `None`). |
 | `backfill_id` | `str \| None` | Backfill id (else `None`). |
 | `user` | `UserRef \| None` | Acting user on a manual launch from the authenticated UI (else `None`). |
+| `asset_key` | `str \| None` | The asset whose migration launched the run or the backfill (else `None`). |
+| `to_version` | `int \| None` | The version that the migration moves the stored data to (else `None`). |
+
+The daemon launches the convert run and the rebuild of an
+[asset migration](assets.md#assetmigration) with `migration` as their origin.
+The runs of a rebuild backfill have `backfill` as their origin.
 
 The `user` is populated by the authenticated web UI, which stamps the session
 identity onto the launch and carries it end-to-end onto the run's (and

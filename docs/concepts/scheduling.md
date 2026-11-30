@@ -73,6 +73,8 @@ Unlike schedules and sensors, automation conditions don't go through `RunRequest
 
 A dependency on a [remote asset](assets.md#remote-assets) follows the runs of the code location that owns it, so `eager()` fires when the owner materializes it. See [Automation](assets.md#automation) for the conditions that are false on a remote dependency.
 
+While an asset [migrates](migrations.md), automation leaves it and the assets that read it alone. Their conditions still fire, but no run starts: the tick of each such asset is `Skipped`, with the reason (for example `orders is migrating to version 2`). The condition stays armed and fires again after the migration.
+
 ## Picking between them
 
 The three triggers overlap. A rough decision rule:
@@ -92,6 +94,8 @@ All three triggers are evaluated by the same background process: `AutomationDaem
 3. Calls the evaluation function (in-process, in a thread, or in a subprocess — see below).
 4. Persists a tick record (run requests, skip reason, cursor, error) to storage.
 5. Submits any resulting runs through the run queue.
+
+The daemon also runs the [asset migrations](migrations.md) of its code location.
 
 ### Eval modes
 

@@ -49,15 +49,18 @@ from rivers._core.assets import (
     AssetAction,
     AssetDef,
     AssetExecutionContext,
+    AssetMigration,
     DepDef,
     ExternalAsset,
     GraphAsset,
+    MigrationContext,
     MultiAsset,
     Outcome,
     RemoteAsset,
     SelfDependency,
     SingleAsset,
     action,
+    migration,
 )
 from rivers._core.automation import AutomationCondition
 from rivers._core.executor import Executor
@@ -98,6 +101,7 @@ from rivers._core.sensor import (
 )
 from rivers._core.storage import (
     AssetRecord,
+    AssetVersionRecord,
     LaunchedBy,
     RunRecord,
     RunStatus,
@@ -120,6 +124,9 @@ __all__ = [
     "ActionPartitioning",
     "ActionResult",
     "AssetAction",
+    "AssetMigration",
+    "MigrationContext",
+    "migration",
     "Outcome",
     "AssetDef",
     "Asset",
@@ -164,6 +171,7 @@ __all__ = [
     "PartitionContext",
     "PartitionMapping",
     "AssetRecord",
+    "AssetVersionRecord",
     "BaseIOHandler",
     "InMemoryIOHandler",
     "PickleIOHandler",

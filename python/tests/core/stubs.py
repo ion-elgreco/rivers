@@ -1,3 +1,4 @@
+import datetime
 from typing import reveal_type
 
 from pydantic import BaseModel
@@ -29,6 +30,36 @@ def named():
 
 
 reveal_type(named)  # noqa: F821
+
+
+# Migrations: a convert, a rebuild and a version-only step
+def _add_currency(ctx) -> None:
+    pass
+
+
+mig = rs.AssetMigration(to=2, breaking=False)
+reveal_type(mig)
+bound_mig = mig(_add_currency)
+reveal_type(bound_mig)
+
+
+@rs.Asset(
+    schema_version=4,
+    migrations=[
+        bound_mig,
+        rs.AssetMigration(to=3, rebuild=True),
+        rs.AssetMigration(
+            to=4,
+            description="new readers only",
+            start_at=datetime.datetime(2026, 11, 27, 21, tzinfo=datetime.timezone.utc),
+        ),
+    ],
+)
+def versioned():
+    return 1
+
+
+reveal_type(versioned)
 
 
 # from_graph decorator
@@ -153,10 +184,23 @@ class Orders(rs.Asset):
     pool_slots = 2
     retry = "default"
     compute = None
+    schema_version = 3
+    migrations = [rs.AssetMigration(to=3, rebuild=True)]
 
     @classmethod
     def materialize(cls, ctx: rs.AssetExecutionContext) -> int:
         return 1
+
+    @rs.migration(
+        to=2,
+        breaking=False,
+        description="add currency",
+        start_at=datetime.datetime(2026, 11, 27, 21, tzinfo=datetime.timezone.utc),
+    )
+    @classmethod
+    def add_currency(cls, ctx: rs.MigrationContext[TuneConfig]) -> None:
+        reveal_type(ctx.config)
+        reveal_type(ctx.from_version)
 
     @rs.action(outcome=rs.Outcome.Unchanged)
     @classmethod
@@ -170,7 +214,9 @@ class Orders(rs.Asset):
 
 class Ingest(rs.MultiAsset):
     io_handler = DuckHandler()
-    customers = rs.AssetDef()
+    customers = rs.AssetDef(
+        schema_version=2, migrations=[rs.AssetMigration(to=2, rebuild=True)]
+    )
     orders = rs.AssetDef()
 
     @classmethod

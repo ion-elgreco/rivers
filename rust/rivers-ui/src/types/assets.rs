@@ -58,6 +58,14 @@ pub struct AssetDefinitionInfo {
     /// The asset's metadata as defined; a launch may add or replace keys.
     #[serde(default)]
     pub metadata: HashMap<String, String>,
+    /// The version of the stored data that the code declares; `None` for a
+    /// node whose data rivers does not store.
+    #[serde(default)]
+    pub schema_version: Option<u32>,
+    /// When the pending migration of the stored data starts, by the code:
+    /// nanoseconds since the epoch. `None` when it starts at once.
+    #[serde(default)]
+    pub migration_start_at: Option<i64>,
 }
 
 /// Mirror of the gRPC `ActionInfo`.

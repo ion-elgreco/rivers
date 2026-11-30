@@ -20,6 +20,9 @@ EXPECTED_TYPES = {
     "m2": "MultiAsset",
     "bare": "SingleAsset",
     "named": "SingleAsset",
+    "mig": "AssetMigration",
+    "bound_mig": "AssetMigration",
+    "versioned": "SingleAsset",
     "sched_decorated": "Schedule",
     "sched_plain": "Schedule",
     "sens_decorated": "Sensor",
@@ -34,6 +37,7 @@ EXPECTED_TYPES = {
     "load_typed_str": "str",
     "class_repo": "CodeRepository",
     "ctx.config": "TuneConfig | None",
+    "ctx.from_version": "int",
 }
 
 

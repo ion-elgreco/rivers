@@ -50,10 +50,9 @@ pub(crate) use dispatchers::{BackfillDispatcherKind, RunDispatcherKind};
 use eval_dispatcher::EvalDispatcher;
 use schedule::ScheduleInfo;
 use sensors::SensorInfo;
-pub(crate) use subdaemons::fail_unlaunched_run;
 use subdaemons::{
-    spawn_backfill_monitor, spawn_backfill_pickup_loop, spawn_run_queue_coordinator,
-    spawn_schedule_sensor_loop,
+    migration_pass, spawn_asset_migration_loop, spawn_backfill_monitor, spawn_backfill_pickup_loop,
+    spawn_run_queue_coordinator, spawn_schedule_sensor_loop,
 };
 
 pub(crate) use parse::{
@@ -441,7 +440,7 @@ async fn daemon_main_loop(config: DaemonLoopConfig) {
         run_queue_config,
     } = config;
 
-    let (run_backend, code_location_id, repo_handle, gil_threads) = {
+    let (run_backend, code_location_id, code_versions, repo_handle, gil_threads) = {
         let repo_ref = repo.get();
         let handle = repo_ref.handle();
         let gil_threads = repo_ref.gil_threads.clone();
@@ -452,6 +451,7 @@ async fn daemon_main_loop(config: DaemonLoopConfig) {
         (
             s.run_backend.clone(),
             s.code_location_id.clone(),
+            Arc::clone(&s.code_versions),
             handle,
             gil_threads,
         )
@@ -536,6 +536,25 @@ async fn daemon_main_loop(config: DaemonLoopConfig) {
         handle.clone(),
     ));
 
+    // Before the dispatching loops: a migration that waits drains first, and
+    // automation leaves its assets alone.
+    let migrations = rivers_core::assets::migrations::MigrationLoop::new(
+        uuid::Uuid::new_v4().to_string(),
+        Arc::clone(&code_versions),
+    );
+    let migration_launcher = dispatchers::MigrationDispatcher::new(
+        Arc::clone(&run_dispatcher),
+        Arc::clone(&backfill_dispatcher),
+    );
+    let on_its_way = migration_pass(&migrations, &migration_launcher, &handle).await;
+    handles.push(spawn_asset_migration_loop(
+        migrations,
+        migration_launcher,
+        handle.clone(),
+        on_its_way,
+        cancel.clone(),
+    ));
+
     if !asset_conditions.is_empty() {
         let max_evals_retained: Option<usize> = std::env::var("RIVERS_MAX_CONDITION_EVALS")
             .ok()
@@ -551,6 +570,7 @@ async fn daemon_main_loop(config: DaemonLoopConfig) {
             storage: handle.clone(),
             run_dispatcher: Arc::clone(&run_dispatcher),
             backfill_dispatcher: Arc::clone(&backfill_dispatcher),
+            code_versions: Arc::clone(&code_versions),
             tick_tx: tick_tx.clone(),
             max_ticks_retained,
             eval_tx,
@@ -577,6 +597,7 @@ async fn daemon_main_loop(config: DaemonLoopConfig) {
         handles.push(spawn_run_queue_coordinator(
             rq_config,
             handle.clone(),
+            code_versions,
             Arc::clone(&run_backend),
             Arc::clone(&repo),
             cancel.clone(),

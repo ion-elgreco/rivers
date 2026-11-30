@@ -15,6 +15,7 @@ use crate::runtime::{io_rt, rt};
 use crate::storage::{DetachOnClose, PyStorage, PyStorageType};
 use rivers_core::assets::graph::to_topology;
 use rivers_core::assets::partitions_fingerprint::{KeyList, PartitionsFingerprint};
+use rivers_core::assets::versions::register_asset_versions;
 use rivers_core::repo::CodeRepository;
 use rivers_core::storage::any::AnyStorage;
 
@@ -301,6 +302,16 @@ impl PyCodeRepository {
                         .retry_for_output(a.output_name.as_deref())
                         .cloned();
                     a.retry = Self::resolve_retry_ref(r, &self.raw_retries, "asset", &a.name)?;
+                    for m in &mut a.migrations {
+                        let kind = format!("migration to version {} of asset", m.to);
+                        m.retry = Self::resolve_retry_ref(
+                            m.retry.take(),
+                            &self.raw_retries,
+                            &kind,
+                            &a.name,
+                        )?
+                        .map(rivers_core::execution::retry::RetryRef::Inline);
+                    }
                 }
                 ResolvedNode::Task(t) => {
                     let t = unshared(t);
@@ -325,6 +336,8 @@ impl PyCodeRepository {
             .unbind())
     }
 
+    /// Record the asset versions that the code declares, then replace the
+    /// stored topology with the code's.
     fn persist_topology(
         &self,
         py: Python,
@@ -377,6 +390,31 @@ impl PyCodeRepository {
                     topo_node.parent_graph = Some(parent.clone());
                 }
             }
+
+            // The stored topology still describes the stored data. rivers
+            // does not store the data of external and remote assets.
+            let declared: Vec<(&str, u32)> = node_map
+                .iter()
+                .filter_map(|(name, node)| match node {
+                    ResolvedNode::Asset(asset)
+                        if !matches!(
+                            asset.kind,
+                            resolved_node::AssetKind::External | resolved_node::AssetKind::Remote
+                        ) =>
+                    {
+                        Some((name.as_str(), asset.schema_version))
+                    }
+                    _ => None,
+                })
+                .collect();
+            io_rt()
+                .block_on(register_asset_versions(
+                    &storage_handle.scoped(),
+                    &declared,
+                    &topology,
+                    &key_lists,
+                ))
+                .map_err(crate::storage::to_py_err)?;
 
             let _ = io_rt().block_on(
                 storage_handle
@@ -549,6 +587,10 @@ impl PyCodeRepository {
             .graph
             .as_ref()
             .expect("graph resolved by build_and_validate");
+        let code_versions = Arc::new(crate::executor::version_gate::code_versions(
+            &node_map,
+            resolved_graph,
+        ));
         // Daemon pod will never set this env var
         let register_catalog = std::env::var("RIVERS_RUN_ID").is_err();
         if register_catalog {
@@ -676,6 +718,7 @@ impl PyCodeRepository {
             composition_order,
             run_backend,
             code_location_id,
+            code_versions,
         });
         self.state.replace(py, Some(Arc::clone(&state)));
 

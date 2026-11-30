@@ -164,6 +164,54 @@ impl CodeLocationImpl {
             issues.join("; ")
         )))
     }
+
+    /// The version of the stored data of `asset_key` that this code declares.
+    /// NOT_FOUND when this code stores no data under that name.
+    #[allow(clippy::result_large_err)]
+    fn declared_version(&self, asset_key: &str) -> Result<u32, Status> {
+        self.handle
+            .declared_version(asset_key)
+            .map_err(|e| Status::internal(e.to_string()))?
+            .ok_or_else(|| Status::not_found(format!("Asset '{asset_key}' not found")))
+    }
+
+    /// FAILED_PRECONDITION with the reason when the asset version gate holds
+    /// or refuses a new manual run that writes `selection`.
+    #[allow(clippy::result_large_err)]
+    async fn check_asset_versions(&self, selection: &[String]) -> Result<(), Status> {
+        let gate = self
+            .handle
+            .asset_version_gate(selection)
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        match gate.reason() {
+            Some(reason) => Err(Status::failed_precondition(reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::check_asset_versions`] for the runs of a new manual backfill.
+    /// A dry run starts no run.
+    #[allow(clippy::result_large_err)]
+    async fn check_backfill_versions(
+        &self,
+        request: &crate::daemon::BackfillRequestData,
+    ) -> Result<(), Status> {
+        if request.dry_run {
+            return Ok(());
+        }
+        let assets = match &request.target {
+            crate::daemon::RunType::Job(name) => {
+                self.handle.job_asset_names(name).unwrap_or_default()
+            }
+            crate::daemon::RunType::Materialization(selection) if selection.is_empty() => self
+                .handle
+                .asset_names()
+                .map_err(|e| Status::internal(e.to_string()))?,
+            crate::daemon::RunType::Materialization(selection) => selection.clone(),
+        };
+        self.check_asset_versions(&assets).await
+    }
 }
 
 #[tonic::async_trait]
@@ -235,6 +283,7 @@ impl CodeLocationService for CodeLocationImpl {
         let config = self
             .launch_config(req.config, &asset_selection, None)
             .await?;
+        self.check_asset_versions(&asset_selection).await?;
 
         let mat_request = crate::daemon::MaterializationRequestData {
             run_id: uuid::Uuid::new_v4().to_string(),
@@ -291,6 +340,7 @@ impl CodeLocationService for CodeLocationImpl {
         let config = self
             .launch_config(req.config, &job_assets, shown.as_deref())
             .await?;
+        self.check_asset_versions(&job_assets).await?;
         let run_request = crate::daemon::RunRequestData {
             run_key: None,
             tags: None,
@@ -348,6 +398,14 @@ impl CodeLocationService for CodeLocationImpl {
             };
             *rerun.config_mut() = config;
         }
+        let selection = match &rerun {
+            crate::daemon::RunRerunRequest::Job(r) => {
+                let job = r.job_name.as_deref().unwrap_or_default();
+                self.handle.job_asset_names(job).unwrap_or_default()
+            }
+            crate::daemon::RunRerunRequest::Materialization(m) => m.asset_selection.clone(),
+        };
+        self.check_asset_versions(&selection).await?;
 
         let status = self.run_dispatcher.mode_label().to_string();
         let run_id = match rerun {
@@ -554,6 +612,8 @@ impl CodeLocationService for CodeLocationImpl {
                         actions,
                         config_schema,
                         metadata: node.metadata().cloned().unwrap_or_default(),
+                        schema_version: state.code_versions.declared(name),
+                        stored_version: None,
                     });
                 }
 
@@ -578,6 +638,26 @@ impl CodeLocationService for CodeLocationImpl {
                 Ok(GetAssetsInfoResponse { assets, resources })
             })
             .await?;
+        let mut resp = resp;
+        match self.handle.asset_versions(None).await {
+            Ok(rows) => {
+                let mut rows: HashMap<String, _> = rows
+                    .into_iter()
+                    .map(|row| (row.asset_key.clone(), row))
+                    .collect();
+                for asset in &mut resp.assets {
+                    asset.stored_version = rows.remove(&asset.asset_key).map(|row| {
+                        let start_at = self.handle.migration_start(&row).ok().flatten();
+                        asset_version_info(row, start_at)
+                    });
+                }
+            }
+            Err(e) => tracing::warn!(
+                target: "rivers::grpc",
+                error = %e,
+                "asset versions unavailable"
+            ),
+        }
         Ok(Response::new(resp))
     }
 
@@ -782,6 +862,7 @@ impl CodeLocationService for CodeLocationImpl {
         let config = self
             .launch_config(req.config, &asset_selection, Some(&req.action))
             .await?;
+        self.check_asset_versions(&asset_selection).await?;
 
         let action_request = crate::daemon::MaterializationRequestData {
             run_id: uuid::Uuid::new_v4().to_string(),
@@ -895,6 +976,7 @@ impl CodeLocationService for CodeLocationImpl {
             action,
             config,
         };
+        self.check_backfill_versions(&backfill_request).await?;
 
         let mut outcome = self
             .backfill_dispatcher
@@ -935,6 +1017,7 @@ impl CodeLocationService for CodeLocationImpl {
             )
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
+        self.check_backfill_versions(&backfill_request).await?;
 
         let mut outcome = self
             .backfill_dispatcher
@@ -970,6 +1053,7 @@ impl CodeLocationService for CodeLocationImpl {
             .build_rerun_request(&req.backfill_id, req.dry_run, manual_launch(req.user))
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
+        self.check_backfill_versions(&backfill_request).await?;
 
         let mut outcome = self
             .backfill_dispatcher
@@ -1057,6 +1141,80 @@ impl CodeLocationService for CodeLocationImpl {
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(CancelRunResponse { success }))
+    }
+
+    #[tracing::instrument(skip_all, target = "rivers::grpc", name = "grpc.retry_migration")]
+    async fn retry_migration(
+        &self,
+        request: Request<RetryMigrationRequest>,
+    ) -> Result<Response<RetryMigrationResponse>, Status> {
+        let key = request.into_inner().asset_key;
+        self.declared_version(&key)?;
+        let success = self
+            .handle
+            .retry_migration(&key)
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(RetryMigrationResponse { success }))
+    }
+
+    /// Refused while this code declares a higher version than the stored
+    /// data: the daemon would start the migration again.
+    #[tracing::instrument(skip_all, target = "rivers::grpc", name = "grpc.cancel_migration")]
+    async fn cancel_migration(
+        &self,
+        request: Request<CancelMigrationRequest>,
+    ) -> Result<Response<CancelMigrationResponse>, Status> {
+        let key = request.into_inner().asset_key;
+        let declared = self.declared_version(&key)?;
+        let rows = self
+            .handle
+            .asset_versions(Some(std::slice::from_ref(&key)))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        if let Some(row) = rows.first()
+            && declared > row.applied_version
+        {
+            return Err(Status::failed_precondition(format!(
+                "this code declares version {declared} of {key}; its migration would start again"
+            )));
+        }
+        let success = self
+            .handle
+            .cancel_migration(&key)
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(CancelMigrationResponse { success }))
+    }
+
+    /// Refused when this code does not declare the version that the
+    /// migration moves the data to: its daemon would not run the migration.
+    #[tracing::instrument(skip_all, target = "rivers::grpc", name = "grpc.start_migration")]
+    async fn start_migration(
+        &self,
+        request: Request<StartMigrationRequest>,
+    ) -> Result<Response<StartMigrationResponse>, Status> {
+        let key = request.into_inner().asset_key;
+        let declared = self.declared_version(&key)?;
+        let rows = self
+            .handle
+            .asset_versions(Some(std::slice::from_ref(&key)))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        if let Some(target) = rows.first().and_then(|row| row.target_version)
+            && target > declared
+        {
+            return Err(Status::failed_precondition(format!(
+                "this code declares version {declared} of {key}; it does not run the migration \
+                 to version {target}"
+            )));
+        }
+        let success = self
+            .handle
+            .start_migration(&key)
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?;
+        Ok(Response::new(StartMigrationResponse { success }))
     }
 
     #[tracing::instrument(skip_all, target = "rivers::grpc", name = "grpc.delete_run")]

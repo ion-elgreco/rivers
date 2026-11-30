@@ -103,6 +103,7 @@ pub(super) fn launched_by_to_proto(
         LaunchedBy::Sensor { name } => ("sensor".to_string(), Some(name), None),
         LaunchedBy::Backfill { backfill_id } => ("backfill".to_string(), Some(backfill_id), None),
         LaunchedBy::Condition => ("condition".to_string(), None, None),
+        LaunchedBy::Migration { asset_key, .. } => ("migration".to_string(), Some(asset_key), None),
     }
 }
 
@@ -494,5 +495,23 @@ pub(super) fn proto_strategy_to_py(s: BackfillStrategyProto) -> Result<PyBackfil
             multi_run_dims: pd.multi_run_dimensions,
             single_run_dims: pd.single_run_dimensions,
         }),
+    }
+}
+
+/// The version row of an asset, for `AssetDefinitionInfo.stored_version`,
+/// and when its pending migration starts.
+pub(super) fn asset_version_info(
+    row: rivers_core::storage::AssetVersionRecord,
+    start_at: Option<i64>,
+) -> AssetVersionInfo {
+    AssetVersionInfo {
+        applied_version: row.applied_version,
+        state: row.state.as_str().to_string(),
+        target_version: row.target_version,
+        reason: row.reason,
+        run_id: row.run_id,
+        backfill_id: row.backfill_id,
+        started_at: row.started_at,
+        start_at,
     }
 }

@@ -5,6 +5,7 @@ use pyo3::prelude::*;
 use crate::config::run_config::checked_run_config;
 use crate::errors::{AssetNotFoundError, ExecutionError};
 use crate::executor::ops::now_ts;
+use crate::executor::version_gate;
 use crate::job::PyJob;
 use crate::partitions::{PyBackfillStrategy, PyPartitionKey, PyPartitionKeyRange};
 use crate::runtime::{io_rt, rt};
@@ -278,6 +279,14 @@ impl PyCodeRepository {
         }
 
         let backfill_id = preminted_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // A manual backfill that the gate holds or refuses gets no record. The
+        // runs of an automation backfill wait in the run queue instead.
+        if matches!(launched_by, LaunchedBy::Manual { .. }) {
+            let gate = io_rt()
+                .block_on(state.asset_version_gate(Some(&backfill_id), &selection))
+                .map_err(crate::storage::to_py_err)?;
+            version_gate::gate_result(gate)?;
+        }
         let fp = match failure_policy {
             "stop_on_failure" => BackfillFailurePolicy::StopOnFailure,
             _ => BackfillFailurePolicy::Continue,

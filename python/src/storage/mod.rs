@@ -617,6 +617,22 @@ impl PyStorage {
         })
     }
 
+    /// The version of the asset's stored data; `None` if the asset never
+    /// declared a version above 1.
+    fn get_asset_version(
+        &self,
+        py: Python<'_>,
+        asset_key: &str,
+    ) -> PyResult<Option<PyAssetVersionRecord>> {
+        let asset_keys = [asset_key.to_string()];
+        py.detach(|| {
+            io_rt()
+                .block_on(self.scoped().get_asset_versions(Some(&asset_keys)))
+                .map(|rows| rows.into_iter().next().map(PyAssetVersionRecord::from))
+                .map_err(to_py_err)
+        })
+    }
+
     /// Compute current staleness for every asset in this code location.
     /// Returns a dict mapping asset_key → (status_str, [PyStaleCause]).
     /// `stale_status` is no longer persisted — use this when you need the
@@ -1039,6 +1055,85 @@ impl PyStorage {
         })
     }
 
+    /// Set the state of an asset's version record, as a migration does (test
+    /// helper). Not part of the public API.
+    #[pyo3(name = "_put_asset_version", signature = (asset_key, state, applied_version, target_version=None, run_id=None))]
+    fn put_asset_version(
+        &self,
+        py: Python<'_>,
+        asset_key: &str,
+        state: &str,
+        applied_version: u32,
+        target_version: Option<u32>,
+        run_id: Option<String>,
+    ) -> PyResult<()> {
+        use rivers_core::storage::{AssetVersionRecord, AssetVersionState};
+        let state = AssetVersionState::parse(state).map_err(to_py_err)?;
+        let asset_keys = [asset_key.to_string()];
+        py.detach(|| {
+            io_rt()
+                .block_on(async {
+                    let scoped = self.scoped();
+                    let Some(current) = scoped.get_asset_versions(Some(&asset_keys)).await?.pop()
+                    else {
+                        anyhow::bail!("{asset_key} has no version record");
+                    };
+                    let record = AssetVersionRecord {
+                        state,
+                        applied_version,
+                        target_version,
+                        run_id,
+                        ..current.clone()
+                    };
+                    if !scoped
+                        .put_asset_version(&record, Some(current.revision))
+                        .await?
+                    {
+                        anyhow::bail!("the version record of {asset_key} changed meanwhile");
+                    }
+                    anyhow::Ok(())
+                })
+                .map_err(to_py_err)
+        })
+    }
+
+    /// The versions that the stored data of an asset reached, oldest first,
+    /// each as `(version, kind, run_id, backfill_id, filled, failed)` (test
+    /// helper). Not part of the public API.
+    #[pyo3(name = "_asset_version_history")]
+    #[allow(clippy::type_complexity)]
+    fn asset_version_history(
+        &self,
+        py: Python<'_>,
+        asset_key: &str,
+    ) -> PyResult<
+        Vec<(
+            u32,
+            &'static str,
+            Option<String>,
+            Option<String>,
+            Option<u64>,
+            Option<u64>,
+        )>,
+    > {
+        let history = py
+            .detach(|| io_rt().block_on(self.scoped().get_asset_version_history(asset_key)))
+            .map_err(to_py_err)?;
+        Ok(history
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.version,
+                    entry.kind.as_str(),
+                    entry.run_id,
+                    entry.backfill_id,
+                    entry.filled,
+                    entry.failed,
+                )
+            })
+            .collect())
+    }
+
     /// The partition key of a run, and of each of its events that has one
     /// (with the event type), as text in the form that storage holds: a span
     /// of time windows shows as `first..last` (test helper). Not part of the
@@ -1215,6 +1310,23 @@ impl PyStorage {
                 .get_asset_record(&asset_key)
                 .await
                 .map(|opt| opt.map(PyAssetRecord::from))
+                .map_err(to_py_err)
+        })
+    }
+
+    fn async_get_asset_version<'py>(
+        &self,
+        py: Python<'py>,
+        asset_key: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let handle = self.handle.clone();
+        let asset_keys = [asset_key.to_string()];
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            handle
+                .scoped()
+                .get_asset_versions(Some(&asset_keys))
+                .await
+                .map(|rows| rows.into_iter().next().map(PyAssetVersionRecord::from))
                 .map_err(to_py_err)
         })
     }
@@ -1501,6 +1613,7 @@ pub fn register_storage_module(parent_module: &Bound<'_, PyModule>) -> PyResult<
         PyStoredTick,
         PyStaleCause,
         PyAssetRecord,
+        PyAssetVersionRecord,
         PyUserRef,
         PyLaunchedBy,
         PyRunRecord,
