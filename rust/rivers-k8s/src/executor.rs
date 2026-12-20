@@ -6,6 +6,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
+use rivers_core::execution::retry::{ENV_STEP_ATTEMPT, ENV_STEP_RETRY_POLICY};
 
 /// Per-step pod template inputs used by [`build_step_job`]. The resulting
 /// `Job` runs `rivers execute-step` in a container that inherits resources
@@ -116,6 +117,10 @@ pub struct StepJobOverrides<'a> {
     /// Replaces the config's worker cpu/memory per set axis; `gpu` adds
     /// `nvidia.com/gpu` to requests and limits.
     pub compute: Option<&'a rivers_core::execution::compute::Compute>,
+    /// The policy of the ladder this attempt is on. Stamped on the pod so it
+    /// can tell a failure the orchestrator will retry from the final one —
+    /// failure hooks fire only on the latter.
+    pub retry_policy: Option<&'a rivers_core::execution::retry::RetryPolicy>,
 }
 
 impl Default for StepJobOverrides<'_> {
@@ -123,6 +128,7 @@ impl Default for StepJobOverrides<'_> {
         Self {
             attempt: 1,
             compute: None,
+            retry_policy: None,
         }
     }
 }
@@ -295,7 +301,7 @@ fn build_job_inner(
                                     ..Default::default()
                                 },
                                 EnvVar {
-                                    name: "RIVERS_STEP_ATTEMPT".to_string(),
+                                    name: ENV_STEP_ATTEMPT.to_string(),
                                     value: Some(overrides.attempt.to_string()),
                                     ..Default::default()
                                 },
@@ -332,6 +338,16 @@ fn build_job_inner(
                                     ..Default::default()
                                 },
                             ];
+                            if let Some(policy) = overrides.retry_policy {
+                                env.push(EnvVar {
+                                    name: ENV_STEP_RETRY_POLICY.to_string(),
+                                    value: Some(
+                                        serde_json::to_string(policy)
+                                            .expect("a retry policy serializes to JSON"),
+                                    ),
+                                    ..Default::default()
+                                });
+                            }
                             env.extend(crate::env::build_storage_pod_env(&config.storage_pod_cfg));
                             env.extend(graft.env);
                             env.extend(crate::env::build_otel_pod_env(&config.otel_pod_cfg));
@@ -522,6 +538,7 @@ mod tests {
             &StepJobOverrides {
                 attempt: 3,
                 compute: Some(&compute),
+                retry_policy: None,
             },
         );
         assert_eq!(
@@ -550,6 +567,51 @@ mod tests {
         assert_eq!(requests["cpu"].0, "1");
         assert_eq!(limits["memory"].0, "16Gi");
         assert!(!requests.contains_key("nvidia.com/gpu"));
+    }
+
+    #[test]
+    fn step_pod_is_told_the_retry_policy_of_its_ladder() {
+        use rivers_core::execution::retry::{FailureReason, RetryOn, RetryPolicy, StepLadder};
+
+        let config = test_config();
+        let policy = RetryPolicy {
+            max_retries: 2,
+            backoff: None,
+            retry_on: RetryOn::Transient,
+            escalate: None,
+        };
+        let job = build_step_job_with(
+            &config,
+            "big_join",
+            &["big_join".to_string()],
+            &StepJobOverrides {
+                attempt: 2,
+                retry_policy: Some(&policy),
+                ..Default::default()
+            },
+        );
+        let env = get_env(&job);
+
+        // The pod rebuilds the orchestrator's ladder from these two values.
+        let ladder = StepLadder::from_values(
+            env_val(&env, ENV_STEP_ATTEMPT).as_deref(),
+            env_val(&env, ENV_STEP_RETRY_POLICY).as_deref(),
+        );
+        assert_eq!(
+            ladder,
+            StepLadder {
+                attempt: 2,
+                policy: Some(policy),
+            }
+        );
+        assert!(ladder.will_retry(FailureReason::OutOfMemory, &[]));
+        assert!(!ladder.will_retry(FailureReason::Error, &[]));
+    }
+
+    #[test]
+    fn step_pod_without_a_policy_gets_no_policy_variable() {
+        let job = build_step_job(&test_config(), "big_join");
+        assert_eq!(env_val(&get_env(&job), ENV_STEP_RETRY_POLICY), None);
     }
 
     #[test]
@@ -591,6 +653,7 @@ mod tests {
             &StepJobOverrides {
                 attempt: 1,
                 compute: Some(&compute),
+                retry_policy: None,
             },
         );
         let container = &job

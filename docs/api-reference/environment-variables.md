@@ -58,6 +58,7 @@ Stamped by the executor onto every step pod (read them from asset/task code).
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `RIVERS_STEP_ATTEMPT` | `1` | 1-indexed attempt number of this step pod — increments on each [retry](retries.md). |
+| `RIVERS_STEP_RETRY_POLICY` | unset | The step's retry policy as JSON, unset when it has none. With the attempt number it tells the pod whether a failure will be retried, so failure hooks fire only on the last attempt. |
 
 ## Standalone UI binary
 

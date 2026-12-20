@@ -16,6 +16,7 @@ import time
 
 import pytest
 from kr8s.objects import Job as K8sJob
+from kr8s.objects import Pod
 
 from .conftest import KUBECTL_CONTEXT, kube_api
 from .test_k8s_integration import (
@@ -25,7 +26,9 @@ from .test_k8s_integration import (
     _cluster_reachable,
     _delete_runs_and_workers,
     _dump_debug_info,
+    _pod_logs,
     _query_run_events,
+    _run_status,
     _wait_for_phase,
     _wait_for_run_cr,
 )
@@ -68,6 +71,26 @@ def _step_worker_job_names(step_label: str) -> list[str]:
         api=kube_api(),
     )
     return [j.name for j in jobs]
+
+
+HOOK_MARKER = "RIVERS_TEST_FAILURE_HOOK"
+
+
+def _hook_lines(logs: str) -> list[str]:
+    return [line for line in logs.splitlines() if HOOK_MARKER in line]
+
+
+def _step_pod_hook_lines(step_label: str) -> dict[str, list[str]]:
+    """Marker lines the failure hook printed, per step Job of `step_label`."""
+    pods = Pod.list(
+        namespace=NAMESPACE,
+        label_selector=f"rivers.io/component=step-worker,rivers.io/step={step_label}",
+        api=kube_api(),
+    )
+    return {
+        pod.labels["job-name"]: _hook_lines(_pod_logs(pod.name, tail=500))
+        for pod in pods
+    }
 
 
 class TestK8sRetry:
@@ -222,6 +245,50 @@ class TestK8sRetry:
             failures = [e for e in events if e["event_type"] == "StepFailure"]
             assert len(failures) == 1, f"expected a single attempt, events: {events}"
             assert not any(e["event_type"] == "StepRetry" for e in events)
+
+    def test_failure_hook_fires_only_on_the_last_attempt(self, grpc_stubs):
+        """The step pod of an attempt the run pod will retry holds its failure
+        hook back; the pod of the last attempt fires it."""
+        self._run_to_phase(grpc_stubs, "k8s_hook_retry_job", "Failed")
+
+        fired = _step_pod_hook_lines("hook_always_fails")
+        assert len(fired) == 2, f"expected two attempts, got: {fired}"
+        first = next(lines for job, lines in fired.items() if not job.endswith("-r2"))
+        last = next(lines for job, lines in fired.items() if job.endswith("-r2"))
+        assert first == [], "the retried attempt fired its failure hook"
+        assert len(last) == 1, last
+        assert "in=step-pod" in last[0]
+
+    def test_failure_hook_fires_from_the_run_pod_for_an_oom_killed_pod(
+        self, grpc_stubs
+    ):
+        """An OOM-killed pod never reaches its failure hook, so when that was
+        the step's last attempt the run pod fires it."""
+        with GrpcChannel(grpc_stubs) as ch:
+            resp = ch.stub.ExecuteJob(
+                ch.pb2.ExecuteJobRequest(job_name="k8s_hook_oom_job")
+            )
+            assert resp.run_id
+
+            run_name = _wait_for_run_cr(timeout=30)
+            assert run_name, "No Run CR appeared after ExecuteJob call"
+
+            phase = _wait_for_phase(run_name, TERMINAL_PHASES, timeout=300)
+            if phase != "Failed":
+                pytest.fail(
+                    f"Run '{run_name}' ended with phase '{phase}' (expected Failed)\n"
+                    f"{_dump_debug_info(run_name)}"
+                )
+
+            in_step_pods = _step_pod_hook_lines("hook_oom")
+            assert all(lines == [] for lines in in_step_pods.values()), in_step_pods
+
+            run_pod = _run_status(run_name).get("executorPod", "")
+            assert run_pod, "Run status names no executor pod"
+            fired = _hook_lines(_pod_logs(run_pod, tail=500))
+            assert len(fired) == 1, fired
+            assert "asset=hook_oom in=run-pod" in fired[0]
+            assert "out_of_memory" in fired[0]
 
     def test_multi_asset_retries_as_one_unit(self, grpc_stubs):
         """A flaky multi-asset retries as one step pod: the StepRetry ladder

@@ -1,7 +1,11 @@
 """Declarative step retries (``@Asset(retry=...)``, repo ``retries`` registry)."""
 
 import json
+import os
 import pickle
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
@@ -1112,3 +1116,116 @@ def test_downstream_runs_after_upstream_retry_succeeds(storage):
     types = [e.event_type for e in storage.get_events_for_asset("downstream")]
     assert "StepSuccess" in types
     assert "StepFailure" not in types
+
+
+# ---------------------------------------------------------------------------
+# Failure hooks in a Kubernetes step pod
+# ---------------------------------------------------------------------------
+
+_RETRY_ALL = '{"max_retries": 2, "retry_on": "all"}'
+_RETRY_VALUE_ERROR = (
+    '{"max_retries": 2, "retry_on": '
+    '{"match": {"exceptions": ["builtins.ValueError"], "reasons": []}}}'
+)
+_RETRY_CONNECTION_ERROR = (
+    '{"max_retries": 2, "retry_on": '
+    '{"match": {"exceptions": ["builtins.ConnectionError"], "reasons": []}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("attempt", "policy", "hook_fires"),
+    [
+        pytest.param("1", _RETRY_ALL, False, id="first-attempt-will-be-retried"),
+        pytest.param("2", _RETRY_ALL, False, id="last-retry-still-to-come"),
+        pytest.param("3", _RETRY_ALL, True, id="budget-exhausted"),
+        pytest.param("1", None, True, id="no-policy"),
+        pytest.param("1", _RETRY_VALUE_ERROR, False, id="error-on-the-allow-list"),
+        pytest.param("1", _RETRY_CONNECTION_ERROR, True, id="error-not-retriable"),
+    ],
+)
+def test_step_pod_failure_hook_fires_only_on_the_final_attempt(
+    attempt, policy, hook_fires
+):
+    """On Kubernetes the run pod owns the retry ladder and re-creates the step
+    pod per attempt, telling each pod its attempt and the ladder's policy. The
+    pod never retries by itself, but it fires failure hooks only when the run
+    pod will not retry the failure. The policy the run pod stamps wins over
+    the asset's own, which the pod ignores. Subprocess because the step-pod
+    flag is read once per process."""
+    script = textwrap.dedent(
+        """
+        import json
+
+        import rivers as rs
+        from rivers.testing import memory_storage
+
+        calls = []
+        fired = []
+
+        @rs.Hook.failure
+        def alert(context: rs.HookContext):
+            fired.append(context.error)
+
+        @rs.Asset(hooks=[alert], retry=rs.RetryPolicy(max_retries=9))
+        def flaky() -> rs.Materialization:
+            calls.append(1)
+            raise ValueError("boom")
+
+        repo = rs.CodeRepository(
+            assets=[flaky], default_executor=rs.Executor.in_process()
+        )
+        repo.resolve(storage=memory_storage())
+        result = repo.materialize(selection=["flaky"], raise_on_error=False)
+        print(
+            json.dumps(
+                {
+                    "calls": len(calls),
+                    "fired": fired,
+                    "failed": [name for name, _ in result.failed_assets],
+                }
+            )
+        )
+        """
+    )
+    env = dict(os.environ, RIVERS_STEP_POD="1", RIVERS_STEP_ATTEMPT=attempt)
+    env.pop("RIVERS_STEP_RETRY_POLICY", None)
+    if policy is not None:
+        env["RIVERS_STEP_RETRY_POLICY"] = policy
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert json.loads(proc.stdout.splitlines()[-1]) == {
+        "calls": 1,
+        "fired": ["ValueError: boom"] if hook_fires else [],
+        "failed": ["flaky"],
+    }
+
+
+def test_failure_hook_fires_once_after_in_process_retries(storage):
+    """Outside a step pod the executor retries in place, and the failure hook
+    fires once, after the last attempt."""
+    fired = []
+
+    @rs.Hook.failure
+    def alert(context: rs.HookContext):
+        fired.append(context.error)
+
+    @rs.Asset(hooks=[alert], retry=rs.RetryPolicy(max_retries=2))
+    def flaky() -> int:
+        raise ValueError("boom")
+
+    repo = rs.CodeRepository(assets=[flaky], default_executor=rs.Executor.in_process())
+    repo.resolve(storage=storage)
+    result = repo.materialize(raise_on_error=False)
+
+    assert not result.success
+    types = [e.event_type for e in storage.get_events_for_asset("flaky")]
+    assert types.count("StepRetry") == 2
+    assert fired == ["ValueError: boom"]

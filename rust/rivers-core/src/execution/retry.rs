@@ -284,6 +284,51 @@ pub fn should_retry(
             .is_some_and(|e| e.on.contains(&reason))
 }
 
+/// Env var a step pod reads its 1-indexed attempt number from.
+pub const ENV_STEP_ATTEMPT: &str = "RIVERS_STEP_ATTEMPT";
+/// Env var a step pod reads the JSON [`RetryPolicy`] of its ladder from.
+/// Unset when the step has no policy.
+pub const ENV_STEP_RETRY_POLICY: &str = "RIVERS_STEP_RETRY_POLICY";
+
+/// A step pod's place on the retry ladder its orchestrator runs. The
+/// orchestrator owns the ladder (it re-creates the pod per attempt), so the pod
+/// itself never retries — but it has to know whether a failure is the last one,
+/// because failure hooks fire once per step, not once per attempt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepLadder {
+    pub attempt: u32,
+    pub policy: Option<RetryPolicy>,
+}
+
+impl StepLadder {
+    /// From the raw values of [`ENV_STEP_ATTEMPT`] and
+    /// [`ENV_STEP_RETRY_POLICY`]. An unreadable policy counts as none: the
+    /// failure is then treated as final, so its hooks fire rather than vanish.
+    pub fn from_values(attempt: Option<&str>, policy: Option<&str>) -> Self {
+        Self {
+            attempt: attempt.and_then(|a| a.parse().ok()).unwrap_or(1),
+            policy: policy
+                .filter(|p| !p.is_empty())
+                .and_then(|p| serde_json::from_str(p).ok()),
+        }
+    }
+
+    pub fn from_env() -> Self {
+        Self::from_values(
+            std::env::var(ENV_STEP_ATTEMPT).ok().as_deref(),
+            std::env::var(ENV_STEP_RETRY_POLICY).ok().as_deref(),
+        )
+    }
+
+    /// Will the orchestrator follow this failed attempt with another? The same
+    /// [`should_retry`] call, on the same inputs, as the orchestrator makes.
+    pub fn will_retry(&self, reason: FailureReason, exc_types: &[String]) -> bool {
+        self.policy
+            .as_ref()
+            .is_some_and(|p| should_retry(p, reason, exc_types, self.attempt))
+    }
+}
+
 /// The wall-clock delay before the next attempt, per the policy's [`Backoff`]
 /// (shape → cap at `max_delay` → relative `jitter`). `Duration::ZERO` when no
 /// backoff is set. `rng01` is a uniform sample in [0, 1); it is clamped.
@@ -432,6 +477,54 @@ mod tests {
         assert!(should_retry(&p, FailureReason::Error, &[], 1));
         assert!(should_retry(&p, FailureReason::Error, &[], 3));
         assert!(!should_retry(&p, FailureReason::Error, &[], 4)); // budget spent
+    }
+
+    #[test]
+    fn step_ladder_retries_until_the_budget_is_spent() {
+        let json = serde_json::to_string(&policy(None)).unwrap();
+        let at = |attempt: &str| StepLadder::from_values(Some(attempt), Some(&json));
+        let budget = policy(None).max_retries;
+
+        assert!(at("1").will_retry(FailureReason::Error, &[]));
+        assert!(
+            at(&budget.to_string()).will_retry(FailureReason::Error, &[]),
+            "the last retry is still to come"
+        );
+        assert!(
+            !at(&(budget + 1).to_string()).will_retry(FailureReason::Error, &[]),
+            "the attempt after the last retry is final"
+        );
+        assert!(!at("1").will_retry(FailureReason::Cancelled, &[]));
+    }
+
+    #[test]
+    fn step_ladder_applies_the_retry_on_filter() {
+        let mut p = policy(None);
+        p.retry_on = RetryOn::Match {
+            exceptions: vec!["builtins.ConnectionError".to_string()],
+            reasons: vec![],
+        };
+        let ladder = StepLadder {
+            attempt: 1,
+            policy: Some(p),
+        };
+
+        assert!(ladder.will_retry(
+            FailureReason::Error,
+            &["builtins.ConnectionError".to_string()]
+        ));
+        assert!(!ladder.will_retry(FailureReason::Error, &["builtins.ValueError".to_string()]));
+    }
+
+    #[test]
+    fn step_ladder_without_a_readable_policy_never_retries() {
+        for policy in [None, Some(""), Some("not json")] {
+            let ladder = StepLadder::from_values(Some("1"), policy);
+            assert_eq!(ladder.policy, None, "policy value {policy:?}");
+            assert!(!ladder.will_retry(FailureReason::Error, &[]));
+        }
+        assert_eq!(StepLadder::from_values(None, None).attempt, 1);
+        assert_eq!(StepLadder::from_values(Some("x"), None).attempt, 1);
     }
 
     #[test]
