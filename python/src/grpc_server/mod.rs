@@ -659,6 +659,7 @@ impl CodeLocationService for CodeLocationImpl {
                         Executor::Kubernetes { worker_image, .. } => {
                             format!("Kubernetes({})", worker_image.as_deref().unwrap_or("auto"))
                         }
+                        Executor::Armada { queue, .. } => format!("Armada({queue})"),
                     })
                     .unwrap_or_default();
                 JobInfo {

@@ -142,6 +142,16 @@ pub(super) trait AttemptBackend: Send + Sync + 'static {
         baseline_failures: usize,
         cancelled: &AtomicBool,
     ) -> impl Future<Output = AttemptOutcome> + Send;
+
+    /// What a failure hook is told when the orchestrator fires it for a final
+    /// failure the pod did not report itself.
+    fn unreported_failure_error(&self, instance_name: &str, reason: FailureReason) -> String {
+        format!(
+            "{} step pod for '{instance_name}' died before reporting a failure ({})",
+            Self::LABEL,
+            reason.as_str()
+        )
+    }
 }
 
 /// The outcome the step pod itself recorded for the attempt in flight, if it
@@ -407,10 +417,9 @@ pub(super) async fn run_steps_to_completion<B: AttemptBackend>(
 fn run_failure_hooks_for_dead_pod(
     py: Python,
     ctx: &BatchContext,
-    label: &str,
+    error: &str,
     step_name: Option<&String>,
     instance_name: &str,
-    reason: FailureReason,
 ) {
     // Asset hooks carry materialize semantics; action runs don't fire them.
     if !ctx.scope.plan.is_materialize() {
@@ -427,10 +436,7 @@ fn run_failure_hooks_for_dead_pod(
         node,
         instance_name,
         ctx.scope.run_id,
-        &format!(
-            "{label} step pod for '{instance_name}' died before reporting a failure ({})",
-            reason.as_str()
-        ),
+        error,
         node.metadata().cloned(),
         None,
     );
@@ -443,6 +449,7 @@ fn run_failure_hooks_for_dead_pod(
 pub(super) fn record_ladder_ends<B: AttemptBackend>(
     py: Python,
     ctx: &mut BatchContext,
+    backend: &B,
     step_names: &HashMap<String, String>,
     ends: &[LadderEnd],
     failures: &mut Vec<(String, PyErr)>,
@@ -457,10 +464,9 @@ pub(super) fn record_ladder_ends<B: AttemptBackend>(
             run_failure_hooks_for_dead_pod(
                 py,
                 ctx,
-                label,
+                &backend.unreported_failure_error(instance_name, reason),
                 step_names.get(instance_name),
                 instance_name,
-                reason,
             );
         }
         ctx.state.mark_failed(instance_name.clone());

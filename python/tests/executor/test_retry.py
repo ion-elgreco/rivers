@@ -1134,18 +1134,25 @@ _RETRY_CONNECTION_ERROR = (
 
 
 @pytest.mark.parametrize(
-    ("attempt", "policy", "hook_fires"),
+    ("attempt", "policy", "hooks_by", "hook_fires"),
     [
-        pytest.param("1", _RETRY_ALL, False, id="first-attempt-will-be-retried"),
-        pytest.param("2", _RETRY_ALL, False, id="last-retry-still-to-come"),
-        pytest.param("3", _RETRY_ALL, True, id="budget-exhausted"),
-        pytest.param("1", None, True, id="no-policy"),
-        pytest.param("1", _RETRY_VALUE_ERROR, False, id="error-on-the-allow-list"),
-        pytest.param("1", _RETRY_CONNECTION_ERROR, True, id="error-not-retriable"),
+        pytest.param("1", _RETRY_ALL, None, False, id="first-attempt-will-be-retried"),
+        pytest.param("2", _RETRY_ALL, None, False, id="last-retry-still-to-come"),
+        pytest.param("3", _RETRY_ALL, None, True, id="budget-exhausted"),
+        pytest.param("1", None, None, True, id="no-policy"),
+        pytest.param(
+            "1", _RETRY_VALUE_ERROR, None, False, id="error-on-the-allow-list"
+        ),
+        pytest.param(
+            "1", _RETRY_CONNECTION_ERROR, None, True, id="error-not-retriable"
+        ),
+        # An external scheduler may run the pod again without the run pod
+        # deciding it (Armada's own retries): the run pod fires the hooks.
+        pytest.param("1", None, "orchestrator", False, id="hooks-left-to-the-run-pod"),
     ],
 )
 def test_step_pod_failure_hook_fires_only_on_the_final_attempt(
-    attempt, policy, hook_fires
+    attempt, policy, hooks_by, hook_fires
 ):
     """On Kubernetes the run pod owns the retry ladder and re-creates the step
     pod per attempt, telling each pod its attempt and the ladder's policy. The
@@ -1190,8 +1197,11 @@ def test_step_pod_failure_hook_fires_only_on_the_final_attempt(
     )
     env = dict(os.environ, RIVERS_STEP_POD="1", RIVERS_STEP_ATTEMPT=attempt)
     env.pop("RIVERS_STEP_RETRY_POLICY", None)
+    env.pop("RIVERS_STEP_FAILURE_HOOKS", None)
     if policy is not None:
         env["RIVERS_STEP_RETRY_POLICY"] = policy
+    if hooks_by is not None:
+        env["RIVERS_STEP_FAILURE_HOOKS"] = hooks_by
     proc = subprocess.run(
         [sys.executable, "-c", script],
         env=env,

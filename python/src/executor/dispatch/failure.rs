@@ -53,16 +53,17 @@ pub(crate) fn classify_pyerr(py: Python, err: &PyErr) -> (FailureReason, Vec<Str
     (reason, mro_names)
 }
 
-/// Inside a K8s step pod: will the run pod retry a failure classified as
-/// `reason`? The run pod owns the retry ladder there (the pod itself runs with
-/// no policy), so this is the pod's only way to tell a failed attempt from the
-/// step's final failure. Always false outside a step pod.
+/// Inside a step pod: are the failure hooks of a failure classified as
+/// `reason` not this pod's to fire? The run pod owns the retry ladder there
+/// (the pod itself runs with no policy), so this is the pod's only way to tell
+/// a failed attempt from the step's final failure. Also true when the run pod
+/// fires the hooks itself. Always false outside a step pod.
 pub(crate) fn retried_by_run_pod(reason: FailureReason, exc_types: &[String]) -> bool {
     static LADDER: std::sync::OnceLock<StepLadder> = std::sync::OnceLock::new();
     crate::executor::in_step_pod()
         && LADDER
             .get_or_init(StepLadder::from_env)
-            .will_retry(reason, exc_types)
+            .defers_failure_hooks(reason, exc_types)
 }
 
 /// [`retried_by_run_pod`] for a failure that is still a `PyErr`; classifies

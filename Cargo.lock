@@ -7015,6 +7015,7 @@ dependencies = [
  "pyo3-build-config",
  "pyo3-pylogger",
  "rivers-api",
+ "rivers-armada",
  "rivers-core",
  "rivers-k8s",
  "rivers-ui",

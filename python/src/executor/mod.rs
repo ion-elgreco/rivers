@@ -5,6 +5,7 @@
 //! module and fan-out/IO/finalize to `ops`. Parallel mode uses loky process
 //! pools; in-process runs sync steps on the calling thread and async steps on
 //! the shared Tokio runtime with bounded concurrency.
+pub mod armada;
 pub mod async_exec;
 pub mod dispatch;
 pub mod event_writer;
@@ -86,6 +87,18 @@ pub enum Executor {
         worker_cpu: String,
         worker_memory: String,
     },
+    Armada {
+        queue: String,
+        worker_image: Option<String>,
+        namespace: Option<String>,
+        service_account: String,
+        worker_cpu: String,
+        worker_memory: String,
+        priority_class: Option<String>,
+        priority_base: i64,
+        /// "hybrid", "rivers" or "armada"; validated by the factory.
+        retries: String,
+    },
 }
 
 #[pymethods]
@@ -133,6 +146,55 @@ impl Executor {
         }
     }
 
+    #[staticmethod]
+    #[pyo3(signature = (
+        queue,
+        *,
+        worker_image=None,
+        namespace=None,
+        service_account=rivers_k8s::defaults::SERVICE_ACCOUNT,
+        worker_cpu=rivers_k8s::defaults::RUN_CPU,
+        worker_memory=rivers_k8s::defaults::RUN_MEMORY,
+        priority_class=None,
+        priority_base=1000,
+        retries="hybrid",
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn armada(
+        queue: &str,
+        worker_image: Option<String>,
+        namespace: Option<String>,
+        service_account: &str,
+        worker_cpu: &str,
+        worker_memory: &str,
+        priority_class: Option<String>,
+        priority_base: i64,
+        retries: &str,
+    ) -> PyResult<Self> {
+        if queue.is_empty() {
+            return Err(ConfigurationError::new_err(
+                "Executor.armada() needs the name of an Armada queue",
+            ));
+        }
+        if priority_base < 0 {
+            return Err(ConfigurationError::new_err(
+                "Executor.armada() priority_base cannot be negative: Armada has no \
+                 negative job priorities",
+            ));
+        }
+        Ok(Self::Armada {
+            queue: queue.to_string(),
+            worker_image,
+            namespace,
+            service_account: service_account.to_string(),
+            worker_cpu: worker_cpu.to_string(),
+            worker_memory: worker_memory.to_string(),
+            priority_class,
+            priority_base,
+            retries: armada::RetryMode::parse(retries)?.as_str().to_string(),
+        })
+    }
+
     fn __repr__(&self) -> String {
         match self {
             Self::InProcess {} => "Executor.InProcess()".to_string(),
@@ -158,6 +220,9 @@ impl Executor {
                     .as_deref()
                     .map_or("auto".to_string(), |v| format!("'{v}'")),
             ),
+            Self::Armada { queue, retries, .. } => {
+                format!("Executor.Armada(queue='{queue}', retries='{retries}')")
+            }
         }
     }
 }
@@ -237,6 +302,36 @@ impl Executor {
                 ctx,
                 step_indices,
             ),
+            Executor::Armada {
+                queue,
+                worker_image,
+                namespace,
+                service_account,
+                worker_cpu,
+                worker_memory,
+                priority_class,
+                priority_base,
+                retries,
+            } => dispatch::execute_level_batch(
+                &armada::ArmadaBackend {
+                    queue: queue.clone(),
+                    worker_image: worker_image
+                        .clone()
+                        .or_else(rivers_k8s::env::detect_code_location_image),
+                    namespace: namespace
+                        .clone()
+                        .unwrap_or_else(rivers_k8s::env::detect_namespace),
+                    service_account: service_account.clone(),
+                    worker_cpu: worker_cpu.clone(),
+                    worker_memory: worker_memory.clone(),
+                    priority_class: priority_class.clone(),
+                    priority_base: *priority_base,
+                    retries: armada::RetryMode::parse(retries).unwrap_or(armada::RetryMode::Hybrid),
+                },
+                py,
+                ctx,
+                step_indices,
+            ),
         }
     }
 
@@ -260,7 +355,7 @@ impl Executor {
         io_handler_registry: &IOHandlerRegistry,
         resume: bool,
     ) -> Vec<(String, PyErr)> {
-        if !matches!(self, Executor::Kubernetes { .. }) {
+        if !matches!(self, Executor::Kubernetes { .. } | Executor::Armada { .. }) {
             let ignored: Vec<&str> = node_map
                 .iter()
                 .filter(|(_, n)| n.compute().is_some())
@@ -270,7 +365,7 @@ impl Executor {
                 tracing::warn!(
                     assets = ?ignored,
                     "compute= is ignored by the in_process/parallel executors; \
-                     it applies on Kubernetes"
+                     it applies on Kubernetes and Armada"
                 );
             }
         }

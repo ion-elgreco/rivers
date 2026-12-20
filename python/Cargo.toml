@@ -48,6 +48,7 @@ uuid.workspace = true
 humantime.workspace = true
 ordermap = "1"
 rivers-k8s = { path = "../rust/rivers-k8s" }
+rivers-armada = { path = "../rust/rivers-armada" }
 # Direct kube subcrate dep — python only uses `kube_client::{Client, Api,
 # api::PostParams, Error}`. Skipping `kube-runtime`/`kube-derive` here keeps
 # them out of this crate's compile graph (rivers-k8s/operator still pull
