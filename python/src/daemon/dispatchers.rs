@@ -7,21 +7,25 @@ use rivers_core::storage::any::AnyStorage;
 use rivers_core::storage::{RunRecord, RunStatus};
 
 use super::types::{BackfillRequestData, MaterializationRequestData, RunRequestData};
+use crate::executor::live_runs::LiveRunGuard;
 use crate::gil_threads::GilThreads;
 use crate::partitions::PyPartitionKey;
 use crate::repository::{PyBackfillResult, PyCodeRepository, RepoHandle, priority_from_tags};
 
 /// Launch a `Started` run on a fresh OS thread. `config` is the record's
-/// stored launch document.
+/// stored launch document. `live` was taken before the record was written
+/// and is held until the launch ends.
 pub(crate) fn launch_started_run(
     handle: RepoHandle,
     job_name: String,
     partition_key: Option<PyPartitionKey>,
     run_id: String,
     config: Option<String>,
+    live: LiveRunGuard,
     gil_threads: &GilThreads,
 ) {
     gil_threads.spawn(move || {
+        let _live = live;
         let attached = Python::try_attach(|py| {
             let job = match handle.get_job(py, &job_name) {
                 Ok(j) => j,
@@ -168,6 +172,7 @@ impl DirectRunDispatcher {
         let mut ids: Vec<String> = Vec::with_capacity(requests.len());
         let mut errors: Vec<anyhow::Error> = Vec::new();
         for req in requests {
+            let live = LiveRunGuard::enter(&req.run_id);
             if let Err(e) = self
                 .handle
                 .create_materialization_run(
@@ -195,6 +200,7 @@ impl DirectRunDispatcher {
             let action = req.action.clone();
             let config = req.config.clone();
             self.gil_threads.spawn(move || {
+                let _live = live;
                 let result = match action {
                     Some(action) => repo
                         .get()
@@ -266,6 +272,8 @@ impl DirectRunDispatcher {
             };
 
             let py_pk = r.partition_key.clone();
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let live = LiveRunGuard::enter(&run_id);
 
             match self
                 .handle
@@ -273,7 +281,7 @@ impl DirectRunDispatcher {
                     &job_name,
                     py_pk.as_ref(),
                     r.launched_by.clone(),
-                    None,
+                    Some(run_id),
                     r.config.clone(),
                 )
                 .await
@@ -285,6 +293,7 @@ impl DirectRunDispatcher {
                         py_pk,
                         run_id.clone(),
                         r.config.clone(),
+                        live,
                         &self.gil_threads,
                     );
                     ids.push(run_id);

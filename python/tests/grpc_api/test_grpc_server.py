@@ -1074,6 +1074,41 @@ def test_cancel_run_during_execution(slow_grpc_channel):
     assert run.status == "Canceled"
 
 
+def test_cancel_run_before_its_launch_executes(slow_grpc_channel, monkeypatch):
+    """CancelRun between the Started record and the start of execution leaves
+    the run to its executor — regression: the dispatcher writes the Started
+    record before its launch thread executes, and a cancel in between took the
+    run for one without an executor and ended it at once."""
+    import threading
+
+    import rivers._capture as capture
+
+    channel, pb2, pb2_grpc, _, storage = slow_grpc_channel
+    stub = pb2_grpc.CodeLocationServiceStub(channel)
+
+    # The launch thread calls `rivers._capture.install` before executing the
+    # run: hold it there.
+    launching = threading.Event()
+    release = threading.Event()
+    install = capture.install
+
+    def held_install(*args, **kwargs):
+        launching.set()
+        release.wait(10)
+        return install(*args, **kwargs)
+
+    monkeypatch.setattr(capture, "install", held_install)
+    try:
+        run_id = stub.ExecuteJob(pb2.ExecuteJobRequest(job_name="slow_job")).run_id
+        assert launching.wait(10)
+        assert stub.CancelRun(pb2.CancelRunRequest(run_id=run_id)).success
+        assert storage.get_run(run_id).status == "Started"
+    finally:
+        release.set()
+
+    assert wait_until(lambda: storage.get_run(run_id).status == "Canceled", timeout=15)
+
+
 def test_cancel_run_without_executor(slow_grpc_channel):
     """CancelRun ends a Started run that no executor runs any more —
     regression: when the process running it died (a code location pod
