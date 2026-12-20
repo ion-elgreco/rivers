@@ -14,6 +14,7 @@ pub mod ops;
 pub mod parallel;
 mod remote;
 pub(crate) mod run_lifecycle;
+mod step_ladder;
 pub(crate) mod traceback;
 
 use std::collections::{HashMap, HashSet};
