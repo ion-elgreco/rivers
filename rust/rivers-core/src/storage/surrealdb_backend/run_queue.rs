@@ -72,6 +72,43 @@ impl SurrealStorage {
         Ok(failed)
     }
 
+    /// Conditional `update_run_status`: mark `Canceled` only while the run is
+    /// still non-terminal, for a run that no executor will finish (its
+    /// process died). Returns whether a row matched — `false` means the run
+    /// already ended and keeps its status.
+    pub async fn cancel_run_if_active(&self, run_id: &str, end_time: i64) -> Result<bool> {
+        let (canceled, stored) = retry::with_retry(&self.retry_config, || async {
+            let mut response = self
+                .db
+                .query(format!(
+                    "BEGIN TRANSACTION;\n\
+                     LET $final = (UPDATE runs SET status = 'Canceled', end_time = $end_time \
+                         WHERE run_id = $run_id \
+                         AND status IN ['NotStarted', 'Queued', 'Started'] \
+                         RETURN run_id, status, launched_by);\n\
+                     DELETE FROM pending_steps WHERE run_id = $run_id;\n\
+                     {RECORD_BACKFILL_RUN_OUTCOME}\n\
+                     COMMIT TRANSACTION;\n\
+                     RETURN array::len($final ?? []) > 0;\n\
+                     {STATUS_OF_RUN};"
+                ))
+                .bind(("run_id", run_id.to_string()))
+                .bind(("end_time", end_time))
+                .await
+                .context("failed to cancel run")?
+                .check()?;
+            let last = response.num_statements() - 1;
+            let canceled: Option<bool> = response.take(last - 1)?;
+            let stored: Option<StoredStatus> = response.take(last)?;
+            Ok((canceled.unwrap_or(false), stored))
+        })
+        .await?;
+
+        self.repair_failures_after_status(run_id, stored.as_ref())
+            .await?;
+        Ok(canceled)
+    }
+
     /// Persist a queued `RunRecord` and emit its `RunQueued` event in one step.
     pub async fn enqueue_run(&self, record: &RunRecord) -> Result<()> {
         let event_id = new_event_record_id();

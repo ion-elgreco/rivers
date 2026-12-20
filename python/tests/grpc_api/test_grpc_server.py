@@ -1058,6 +1058,8 @@ def test_cancel_run_during_execution(slow_grpc_channel):
     cancel_resp = stub.CancelRun(pb2.CancelRunRequest(run_id=run_id))
     assert cancel_resp.success
     assert storage.is_cancelled(run_id)
+    # The executor is alive, so it ends the run itself once slow_step returns.
+    assert storage.get_run(run_id).status == "Started"
 
     # Wait for run to finish (slow_step completes, after_slow skipped due to cancel)
     deadline = time.monotonic() + 15
@@ -1070,6 +1072,41 @@ def test_cancel_run_during_execution(slow_grpc_channel):
 
     assert run is not None
     assert run.status == "Canceled"
+
+
+def test_cancel_run_without_executor(slow_grpc_channel):
+    """CancelRun ends a Started run that no executor runs any more —
+    regression: when the process running it died (a code location pod
+    replaced mid-run), only the cancellation flag was set, and the run
+    stayed Started forever."""
+    import time
+
+    channel, pb2, pb2_grpc, _, storage = slow_grpc_channel
+    stub = pb2_grpc.CodeLocationServiceStub(channel)
+
+    run_id = "orphaned-run"
+    storage._create_run(run_id, "slow_job", "Started", time.time_ns())
+
+    cancel_resp = stub.CancelRun(pb2.CancelRunRequest(run_id=run_id))
+    assert cancel_resp.success
+
+    assert storage.is_cancelled(run_id)
+    run = storage.get_run(run_id)
+    assert run is not None
+    assert run.status == "Canceled"
+    assert run.end_time is not None
+
+
+def test_cancel_run_leaves_ended_run_alone(slow_grpc_channel):
+    """CancelRun on a run that already ended keeps its status."""
+    channel, pb2, pb2_grpc, _, storage = slow_grpc_channel
+    stub = pb2_grpc.CodeLocationServiceStub(channel)
+
+    storage._create_run("ended-run", "slow_job", "Success", 1000)
+
+    cancel_resp = stub.CancelRun(pb2.CancelRunRequest(run_id="ended-run"))
+    assert cancel_resp.success
+    assert storage.get_run("ended-run").status == "Success"
 
 
 # ── Tests: Backfill via gRPC ──
