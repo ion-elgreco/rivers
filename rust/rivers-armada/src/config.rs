@@ -1,0 +1,266 @@
+//! The Armada connection of a rivers installation, read from the environment.
+//! The home chart's `armada:` block renders these variables onto the rivers
+//! operator, code location pods and run pods; step pods never get them.
+
+use anyhow::{Context, bail};
+
+pub const ENV_URL: &str = "RIVERS_ARMADA_URL";
+pub const ENV_TLS: &str = "RIVERS_ARMADA_TLS";
+pub const ENV_CA_FILE: &str = "RIVERS_ARMADA_CA_FILE";
+pub const ENV_LOOKOUT_URL: &str = "RIVERS_ARMADA_LOOKOUT_URL";
+/// SurrealDB address as seen from worker clusters; replaces the home
+/// cluster's address on step pods.
+pub const ENV_WORKER_SURREAL_ENDPOINT: &str = "RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT";
+pub const ENV_AUTH_TYPE: &str = "RIVERS_ARMADA_AUTH_TYPE";
+pub const ENV_USERNAME: &str = "RIVERS_ARMADA_USERNAME";
+pub const ENV_PASSWORD: &str = "RIVERS_ARMADA_PASSWORD";
+pub const ENV_TOKEN: &str = "RIVERS_ARMADA_TOKEN";
+pub const ENV_OIDC_TOKEN_URL: &str = "RIVERS_ARMADA_OIDC_TOKEN_URL";
+pub const ENV_OIDC_CLIENT_ID: &str = "RIVERS_ARMADA_OIDC_CLIENT_ID";
+pub const ENV_OIDC_CLIENT_SECRET: &str = "RIVERS_ARMADA_OIDC_CLIENT_SECRET";
+pub const ENV_OIDC_SCOPES: &str = "RIVERS_ARMADA_OIDC_SCOPES";
+
+/// Every variable of the connection, so a pod builder can copy them from one
+/// pod to the next or leave them all out.
+pub const CONNECTION_ENV: [&str; 13] = [
+    ENV_URL,
+    ENV_TLS,
+    ENV_CA_FILE,
+    ENV_LOOKOUT_URL,
+    ENV_WORKER_SURREAL_ENDPOINT,
+    ENV_AUTH_TYPE,
+    ENV_USERNAME,
+    ENV_PASSWORD,
+    ENV_TOKEN,
+    ENV_OIDC_TOKEN_URL,
+    ENV_OIDC_CLIENT_ID,
+    ENV_OIDC_CLIENT_SECRET,
+    ENV_OIDC_SCOPES,
+];
+
+/// Where Kubernetes mounts a pod's service account token and cluster CA.
+const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Auth {
+    /// No credentials. For a local Armada only.
+    None,
+    Basic {
+        username: String,
+        password: String,
+    },
+    /// A fixed bearer token.
+    Bearer {
+        token: String,
+    },
+    /// OAuth2 client-credentials grant against `token_url`.
+    Oidc {
+        token_url: String,
+        client_id: String,
+        client_secret: String,
+        scopes: Vec<String>,
+    },
+    /// The pod's own service account token, which Armada has the issuing
+    /// cluster review.
+    Kubernetes {
+        token_file: String,
+        ca_file: String,
+    },
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Auth::None => "Auth::None",
+            Auth::Basic { .. } => "Auth::Basic",
+            Auth::Bearer { .. } => "Auth::Bearer",
+            Auth::Oidc { .. } => "Auth::Oidc",
+            Auth::Kubernetes { .. } => "Auth::Kubernetes",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmadaConfig {
+    /// `host:port` of the Armada server's gRPC API.
+    pub url: String,
+    pub tls: bool,
+    /// PEM bundle that signs the server's certificate; system roots when unset.
+    pub ca_file: Option<String>,
+    /// Base address of Armada's UI, for links to a job.
+    pub lookout_url: Option<String>,
+    pub worker_surreal_endpoint: Option<String>,
+    pub auth: Auth,
+}
+
+impl ArmadaConfig {
+    /// The connection of this process, or `None` when the installation has no
+    /// Armada configured.
+    pub fn from_env() -> anyhow::Result<Option<Self>> {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
+        let get = |name: &str| get(name).filter(|v| !v.is_empty());
+        let Some(url) = get(ENV_URL) else {
+            return Ok(None);
+        };
+        let required = |name: &str, auth_type: &str| {
+            get(name)
+                .with_context(|| format!("{name} is required for Armada auth type '{auth_type}'"))
+        };
+        let auth_type = get(ENV_AUTH_TYPE).unwrap_or_else(|| "none".to_string());
+        let auth = match auth_type.as_str() {
+            "none" => Auth::None,
+            "basic" => Auth::Basic {
+                username: required(ENV_USERNAME, "basic")?,
+                password: required(ENV_PASSWORD, "basic")?,
+            },
+            "bearer" => Auth::Bearer {
+                token: required(ENV_TOKEN, "bearer")?,
+            },
+            "oidc" => Auth::Oidc {
+                token_url: required(ENV_OIDC_TOKEN_URL, "oidc")?,
+                client_id: required(ENV_OIDC_CLIENT_ID, "oidc")?,
+                client_secret: required(ENV_OIDC_CLIENT_SECRET, "oidc")?,
+                scopes: get(ENV_OIDC_SCOPES)
+                    .map(|s| s.split_whitespace().map(str::to_string).collect())
+                    .unwrap_or_default(),
+            },
+            "kubernetes" => Auth::Kubernetes {
+                token_file: format!("{SERVICE_ACCOUNT_DIR}/token"),
+                ca_file: format!("{SERVICE_ACCOUNT_DIR}/ca.crt"),
+            },
+            other => bail!(
+                "unknown {ENV_AUTH_TYPE} '{other}'; expected none, basic, bearer, oidc or kubernetes"
+            ),
+        };
+        let tls = match get(ENV_TLS).as_deref() {
+            None => true,
+            Some("true" | "1") => true,
+            Some("false" | "0") => false,
+            Some(other) => bail!("{ENV_TLS} must be true or false, got '{other}'"),
+        };
+        Ok(Some(Self {
+            url,
+            tls,
+            ca_file: get(ENV_CA_FILE),
+            lookout_url: get(ENV_LOOKOUT_URL),
+            worker_surreal_endpoint: get(ENV_WORKER_SURREAL_ENDPOINT),
+            auth,
+        }))
+    }
+
+    /// The endpoint with the scheme the Armada client expects.
+    pub fn endpoint(&self) -> String {
+        if self.url.contains("://") {
+            self.url.clone()
+        } else if self.tls {
+            format!("https://{}", self.url)
+        } else {
+            format!("http://{}", self.url)
+        }
+    }
+
+    /// Address of a job in Armada's UI, when the installation says where the
+    /// UI is. The path is Lookout's own `/jobs/:jobId` route.
+    pub fn job_url(&self, job_id: &str) -> Option<String> {
+        self.lookout_url
+            .as_deref()
+            .map(|base| format!("{}/jobs/{job_id}", base.trim_end_matches('/')))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn config(vars: &[(&str, &str)]) -> anyhow::Result<Option<ArmadaConfig>> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ArmadaConfig::from_lookup(&|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn no_url_means_no_armada() {
+        assert_eq!(config(&[]).unwrap(), None);
+        assert_eq!(config(&[(ENV_URL, "")]).unwrap(), None);
+    }
+
+    #[test]
+    fn defaults_to_tls_and_no_credentials() {
+        let cfg = config(&[(ENV_URL, "armada.example.com:443")])
+            .unwrap()
+            .unwrap();
+        assert!(cfg.tls);
+        assert_eq!(cfg.auth, Auth::None);
+        assert_eq!(cfg.endpoint(), "https://armada.example.com:443");
+        assert_eq!(cfg.job_url("01abc"), None);
+    }
+
+    #[test]
+    fn plaintext_endpoint_and_lookout_link() {
+        let cfg = config(&[
+            (ENV_URL, "localhost:50051"),
+            (ENV_TLS, "false"),
+            (ENV_LOOKOUT_URL, "https://lookout.example.com/"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(cfg.endpoint(), "http://localhost:50051");
+        assert_eq!(
+            cfg.job_url("01abc").as_deref(),
+            Some("https://lookout.example.com/jobs/01abc")
+        );
+    }
+
+    #[test]
+    fn auth_types_need_their_settings() {
+        let err = config(&[(ENV_URL, "a:1"), (ENV_AUTH_TYPE, "basic")]).unwrap_err();
+        assert!(err.to_string().contains(ENV_USERNAME), "{err}");
+        let err = config(&[(ENV_URL, "a:1"), (ENV_AUTH_TYPE, "oidc")]).unwrap_err();
+        assert!(err.to_string().contains(ENV_OIDC_TOKEN_URL), "{err}");
+        let err = config(&[(ENV_URL, "a:1"), (ENV_AUTH_TYPE, "kerberos")]).unwrap_err();
+        assert!(err.to_string().contains("kerberos"), "{err}");
+    }
+
+    #[test]
+    fn oidc_scopes_are_space_separated() {
+        let cfg = config(&[
+            (ENV_URL, "a:1"),
+            (ENV_AUTH_TYPE, "oidc"),
+            (ENV_OIDC_TOKEN_URL, "https://idp/token"),
+            (ENV_OIDC_CLIENT_ID, "rivers"),
+            (ENV_OIDC_CLIENT_SECRET, "s3cret"),
+            (ENV_OIDC_SCOPES, "armada  openid"),
+        ])
+        .unwrap()
+        .unwrap();
+        let Auth::Oidc { scopes, .. } = &cfg.auth else {
+            panic!("expected oidc, got {:?}", cfg.auth);
+        };
+        assert_eq!(scopes, &["armada", "openid"]);
+        assert!(
+            !format!("{cfg:?}").contains("s3cret"),
+            "secrets stay out of Debug"
+        );
+    }
+
+    #[test]
+    fn kubernetes_auth_reads_the_mounted_service_account() {
+        let cfg = config(&[(ENV_URL, "a:1"), (ENV_AUTH_TYPE, "kubernetes")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cfg.auth,
+            Auth::Kubernetes {
+                token_file: "/var/run/secrets/kubernetes.io/serviceaccount/token".into(),
+                ca_file: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt".into(),
+            }
+        );
+    }
+}

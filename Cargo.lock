@@ -318,6 +318,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "armada-client"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61fdda3d2f0f99137a9450d05f0156506fc90436603b1125c5b0191646cee937"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "prost",
+ "prost-types",
+ "thiserror 1.0.69",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tracing",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7028,6 +7045,29 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+]
+
+[[package]]
+name = "rivers-armada"
+version = "0.0.0-dev"
+dependencies = [
+ "anyhow",
+ "armada-client",
+ "base64 0.23.1",
+ "futures",
+ "http",
+ "k8s-openapi",
+ "prost",
+ "reqwest 0.13.5",
+ "rivers-core",
+ "rivers-k8s",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tracing",
+ "url",
 ]
 
 [[package]]

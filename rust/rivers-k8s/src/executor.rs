@@ -185,6 +185,22 @@ pub fn build_mapped_step_job_with(
     )
 }
 
+/// The name of attempt `attempt` of a step: what its Kubernetes Job is called,
+/// and the idempotency key of the same attempt on any other backend. Unique
+/// per run, step (and mapping key) and attempt, and at most 63 characters.
+pub fn step_attempt_name(
+    run_id: &str,
+    step_name: &str,
+    mapping_key: Option<&str>,
+    attempt: u32,
+) -> String {
+    let base = match mapping_key {
+        Some(key) => mapped_step_job_name(run_id, step_name, key),
+        None => step_job_name(run_id, step_name),
+    };
+    attempt_name(base, attempt)
+}
+
 fn attempt_name(base: String, attempt: u32) -> String {
     if attempt > 1 {
         format!("{base}-r{attempt}")
