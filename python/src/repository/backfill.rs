@@ -387,6 +387,7 @@ impl PyCodeRepository {
         run_id: String,
     ) -> PyResult<PyRunResult> {
         let py_pk = PyPartitionKey::from(&run_key);
+        let _live = crate::executor::live_runs::LiveRunGuard::enter(&run_id);
         let run_id = io_rt().block_on(create_started_run(
             state,
             job_name,

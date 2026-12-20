@@ -12,8 +12,10 @@ use std::sync::{LazyLock, Mutex};
 static LIVE_RUNS: LazyLock<Mutex<HashMap<String, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Marks `run_id` live in this process until dropped. Counted, so a run
-/// entered twice (a resume) stays live until both guards drop.
+/// Marks `run_id` live in this process until dropped. Take it before the run's
+/// `Started` record is written, and keep it until the launch ends: a cancel
+/// in between would otherwise end a run that is about to execute. Counted, so
+/// a launch's guard and the one `run_lifecycle` takes can overlap.
 pub(crate) struct LiveRunGuard {
     run_id: String,
 }

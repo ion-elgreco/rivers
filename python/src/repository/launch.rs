@@ -110,6 +110,7 @@ impl PyCodeRepository {
             }
             None => (uuid::Uuid::new_v4().to_string(), None),
         };
+        let _live = crate::executor::live_runs::LiveRunGuard::enter(&run_id);
         let (run_id, stored_key, tags, config) = match existing {
             Some(run) => (run_id, run.partition_key, tags.unwrap_or_default(), config),
             None => {
