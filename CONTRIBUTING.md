@@ -107,47 +107,10 @@ Run `just pre-commit` before pushing to format the Python tree and run the type 
 2. Make your changes; add tests; run `just test` and `just pre-commit`.
 3. If you touched Rust, run `just test-rust`. If you touched storage, run `just test-postgres`. If you touched the Helm chart, run `just test-helm`.
 4. If you touched a public API, update the `.pyi` stubs and the `docs/` pages.
-5. Sign off every commit (see [Contributor License Agreement](#contributor-license-agreement) below).
-6. Open a PR. The PR template asks for a description and any related issues — please fill it in.
-7. CI will run lint, type check, and the full test matrix. Please keep the branch green.
+5. Open a PR. The PR template asks for a description and any related issues — please fill it in.
+6. CI will run lint, type check, and the full test matrix. Please keep the branch green.
 
 Small, focused PRs are easier to review than large ones. If you're working on something big, splitting it across a few sequential PRs is welcome.
-
-## Contributor License Agreement
-
-rivers uses a lightweight, signoff-based Contributor License Agreement. The full terms are in [`CLA.md`](CLA.md) — please read them before contributing.
-
-In short: by signing off a commit, you certify that you wrote the change (or have the right to submit it), and you grant the Project Owner the license to use, distribute, and **relicense** your contribution under the terms set out in `CLA.md`. The relicensing right is what lets the project change its license in the future without having to track down every past contributor.
-
-To sign off a commit, add the `-s` (or `--signoff`) flag:
-
-```bash
-git commit -s -m "your message"
-```
-
-That appends a trailer like:
-
-```text
-Signed-off-by: Your Name <you@example.com>
-```
-
-Use a real name and a working email — anonymous or fake sign-offs are not accepted. The name and email must match your `git config user.name` / `user.email`.
-
-If you forget to sign off a commit, amend it:
-
-```bash
-git commit --amend --signoff
-```
-
-Or, for an entire branch:
-
-```bash
-git rebase --signoff main
-```
-
-PRs with unsigned commits will be blocked by CI until every commit carries a `Signed-off-by` trailer. By submitting a pull request with signed-off commits, you confirm that you have read and accepted the terms in [`CLA.md`](CLA.md).
-
-If you are contributing on behalf of an employer, please also read Section 4 of `CLA.md` regarding employer authorization.
 
 ## Reporting bugs and requesting features
 
