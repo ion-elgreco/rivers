@@ -423,6 +423,25 @@ class TestExplicitConfig:
         monkeypatch.setenv("RIVERS_SERVER_PORT", "6666")
         assert load(explicit).server.port == 6666
 
+    def test_inline_text_stands_in_for_the_file(self, resolved_tmp_path, monkeypatch):
+        """A step pod in another cluster cannot mount the chart's rivers.toml,
+        so it is handed the file's text. Like an explicit path, the text
+        replaces a discovered rivers.toml."""
+        _make_rivers_toml(resolved_tmp_path, server={"port": 1111, "grpc_port": 2222})
+        monkeypatch.setenv("RIVERS_CONFIG_INLINE", "[server]\nport = 5555\n")
+        cfg = RiversConfig()
+        assert cfg.server.port == 5555
+        assert cfg.server.grpc_port == 3001
+
+    def test_env_var_beats_inline_text(self, monkeypatch):
+        monkeypatch.setenv("RIVERS_CONFIG_INLINE", "[server]\nport = 5555\n")
+        monkeypatch.setenv("RIVERS_SERVER_PORT", "6666")
+        assert RiversConfig().server.port == 6666
+
+    def test_explicit_file_beats_inline_text(self, explicit, load, monkeypatch):
+        monkeypatch.setenv("RIVERS_CONFIG_INLINE", "[server]\nport = 5555\n")
+        assert load(explicit).server.port == 3333
+
     def test_missing_file_raises(self, resolved_tmp_path, load):
         with pytest.raises(FileNotFoundError, match="missing.toml"):
             load(resolved_tmp_path / "missing.toml")

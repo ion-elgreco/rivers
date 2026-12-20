@@ -1,4 +1,5 @@
 import os
+import tomllib
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
+    InitSettingsSource,
     PydanticBaseSettingsSource,
     PyprojectTomlConfigSettingsSource,
     SettingsConfigDict,
@@ -190,10 +192,18 @@ class RiversConfig(BaseSettings):
         # within the current code location. This makes it possible to run operations
         # such as `rivers dev` from any project directory.
         explicit = cls.config_file or os.environ.get("RIVERS_CONFIG")
+        # A pod that cannot mount the chart's rivers.toml (a step pod in
+        # another cluster) gets the file's text in this variable instead.
+        inline = os.environ.get("RIVERS_CONFIG_INLINE")
+        rivers_toml = None
         if explicit:
             rivers_toml = Path(explicit)
             if not rivers_toml.is_file():
                 raise FileNotFoundError(f"rivers config file not found: {rivers_toml}")
+        elif inline:
+            sources.append(
+                InitSettingsSource(settings_cls, init_kwargs=tomllib.loads(inline))
+            )
         else:
             rivers_toml = _find_toml(*RIVERS_TOML_NAMES)
         pyproject_toml = _find_toml("pyproject.toml")
