@@ -193,23 +193,15 @@ fn attempt_name(base: String, attempt: u32) -> String {
     }
 }
 
-fn build_job_inner(
+/// The pod that runs one attempt of a step: `rivers execute-step` for
+/// `step_keys`, with the run's storage, tracing and config wiring. Everything
+/// about the attempt that is not specific to a Kubernetes Job lives here.
+pub fn build_step_pod_spec(
     config: &K8sStepExecutorConfig,
-    job_name: &str,
-    step_name: &str,
     step_keys: &[String],
     mapping_key: Option<&str>,
     overrides: &StepJobOverrides,
-) -> Job {
-    let mut labels = BTreeMap::from([
-        ("rivers.io/run-id".to_string(), config.run_id.clone()),
-        ("rivers.io/step".to_string(), sanitize_k8s_label(step_name)),
-        ("rivers.io/component".to_string(), "step-worker".to_string()),
-    ]);
-    if let Some(key) = mapping_key {
-        labels.insert("rivers.io/mapping-key".to_string(), sanitize_k8s_label(key));
-    }
-
+) -> PodSpec {
     let mut args = vec![
         "execute-step".to_string(),
         config.module.clone(),
@@ -229,6 +221,126 @@ fn build_job_inner(
             .as_ref()
             .map(crate::workspace::consumer_pod_pieces),
     );
+
+    PodSpec {
+        service_account_name: Some(config.service_account.clone()),
+        restart_policy: Some("Never".to_string()),
+        security_context: graft.security_context,
+        init_containers: graft.init_containers,
+        volumes: config.config_file_cfg.with_volume(graft.volumes),
+        containers: vec![Container {
+            name: "step".to_string(),
+            image: Some(config.worker_image.clone()),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            command: Some(graft.command),
+            working_dir: graft.working_dir,
+            volume_mounts: config.config_file_cfg.with_mount(graft.volume_mounts),
+            args: Some(args),
+            resources: Some({
+                let cpu = overrides
+                    .compute
+                    .and_then(|c| c.cpu.clone())
+                    .unwrap_or_else(|| config.worker_cpu.clone());
+                let memory = overrides
+                    .compute
+                    .and_then(|c| c.memory.clone())
+                    .unwrap_or_else(|| config.worker_memory.clone());
+                let mut quantities = BTreeMap::from([
+                    ("cpu".to_string(), Quantity(cpu)),
+                    ("memory".to_string(), Quantity(memory)),
+                ]);
+                if let Some(gpu) = overrides.compute.and_then(|c| c.gpu.clone()) {
+                    quantities.insert("nvidia.com/gpu".to_string(), Quantity(gpu));
+                }
+                ResourceRequirements {
+                    requests: Some(quantities.clone()),
+                    limits: Some(quantities),
+                    ..Default::default()
+                }
+            }),
+            env: Some({
+                let mut env = vec![
+                    EnvVar {
+                        name: "RIVERS_STEP_POD".to_string(),
+                        value: Some("1".to_string()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: ENV_STEP_ATTEMPT.to_string(),
+                        value: Some(overrides.attempt.to_string()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: "RIVERS_RUN_ID".to_string(),
+                        value: Some(config.run_id.clone()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: "RIVERS_CODE_LOCATION_IMAGE".to_string(),
+                        value: Some(config.worker_image.clone()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: "RIVERS_CODE_LOCATION_ID".to_string(),
+                        value: Some(config.code_location_id.clone()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: "RIVERS_NAMESPACE".to_string(),
+                        value: Some(config.namespace.clone()),
+                        ..Default::default()
+                    },
+                    // Step Jobs run in the Run's namespace, which
+                    // is its CodeLocation's.
+                    EnvVar {
+                        name: crate::env::ENV_CODE_LOCATION_NAMESPACE.to_string(),
+                        value: Some(config.namespace.clone()),
+                        ..Default::default()
+                    },
+                    EnvVar {
+                        name: "RIVERS_MODULE".to_string(),
+                        value: Some(config.module.clone()),
+                        ..Default::default()
+                    },
+                ];
+                if let Some(policy) = overrides.retry_policy {
+                    env.push(EnvVar {
+                        name: ENV_STEP_RETRY_POLICY.to_string(),
+                        value: Some(
+                            serde_json::to_string(policy)
+                                .expect("a retry policy serializes to JSON"),
+                        ),
+                        ..Default::default()
+                    });
+                }
+                env.extend(crate::env::build_storage_pod_env(&config.storage_pod_cfg));
+                env.extend(graft.env);
+                env.extend(crate::env::build_otel_pod_env(&config.otel_pod_cfg));
+                env.extend(crate::env::build_config_file_env(&config.config_file_cfg));
+                crate::env::merge_env(env, config.extra_env.iter().cloned())
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn build_job_inner(
+    config: &K8sStepExecutorConfig,
+    job_name: &str,
+    step_name: &str,
+    step_keys: &[String],
+    mapping_key: Option<&str>,
+    overrides: &StepJobOverrides,
+) -> Job {
+    let mut labels = BTreeMap::from([
+        ("rivers.io/run-id".to_string(), config.run_id.clone()),
+        ("rivers.io/step".to_string(), sanitize_k8s_label(step_name)),
+        ("rivers.io/component".to_string(), "step-worker".to_string()),
+    ]);
+    if let Some(key) = mapping_key {
+        labels.insert("rivers.io/mapping-key".to_string(), sanitize_k8s_label(key));
+    }
 
     Job {
         metadata: ObjectMeta {
@@ -257,107 +369,12 @@ fn build_job_inner(
                     ])),
                     ..Default::default()
                 }),
-                spec: Some(PodSpec {
-                    service_account_name: Some(config.service_account.clone()),
-                    restart_policy: Some("Never".to_string()),
-                    security_context: graft.security_context,
-                    init_containers: graft.init_containers,
-                    volumes: config.config_file_cfg.with_volume(graft.volumes),
-                    containers: vec![Container {
-                        name: "step".to_string(),
-                        image: Some(config.worker_image.clone()),
-                        image_pull_policy: Some("IfNotPresent".to_string()),
-                        command: Some(graft.command),
-                        working_dir: graft.working_dir,
-                        volume_mounts: config.config_file_cfg.with_mount(graft.volume_mounts),
-                        args: Some(args),
-                        resources: Some({
-                            let cpu = overrides
-                                .compute
-                                .and_then(|c| c.cpu.clone())
-                                .unwrap_or_else(|| config.worker_cpu.clone());
-                            let memory = overrides
-                                .compute
-                                .and_then(|c| c.memory.clone())
-                                .unwrap_or_else(|| config.worker_memory.clone());
-                            let mut quantities = BTreeMap::from([
-                                ("cpu".to_string(), Quantity(cpu)),
-                                ("memory".to_string(), Quantity(memory)),
-                            ]);
-                            if let Some(gpu) = overrides.compute.and_then(|c| c.gpu.clone()) {
-                                quantities.insert("nvidia.com/gpu".to_string(), Quantity(gpu));
-                            }
-                            ResourceRequirements {
-                                requests: Some(quantities.clone()),
-                                limits: Some(quantities),
-                                ..Default::default()
-                            }
-                        }),
-                        env: Some({
-                            let mut env = vec![
-                                EnvVar {
-                                    name: "RIVERS_STEP_POD".to_string(),
-                                    value: Some("1".to_string()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: ENV_STEP_ATTEMPT.to_string(),
-                                    value: Some(overrides.attempt.to_string()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: "RIVERS_RUN_ID".to_string(),
-                                    value: Some(config.run_id.clone()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: "RIVERS_CODE_LOCATION_IMAGE".to_string(),
-                                    value: Some(config.worker_image.clone()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: "RIVERS_CODE_LOCATION_ID".to_string(),
-                                    value: Some(config.code_location_id.clone()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: "RIVERS_NAMESPACE".to_string(),
-                                    value: Some(config.namespace.clone()),
-                                    ..Default::default()
-                                },
-                                // Step Jobs run in the Run's namespace, which
-                                // is its CodeLocation's.
-                                EnvVar {
-                                    name: crate::env::ENV_CODE_LOCATION_NAMESPACE.to_string(),
-                                    value: Some(config.namespace.clone()),
-                                    ..Default::default()
-                                },
-                                EnvVar {
-                                    name: "RIVERS_MODULE".to_string(),
-                                    value: Some(config.module.clone()),
-                                    ..Default::default()
-                                },
-                            ];
-                            if let Some(policy) = overrides.retry_policy {
-                                env.push(EnvVar {
-                                    name: ENV_STEP_RETRY_POLICY.to_string(),
-                                    value: Some(
-                                        serde_json::to_string(policy)
-                                            .expect("a retry policy serializes to JSON"),
-                                    ),
-                                    ..Default::default()
-                                });
-                            }
-                            env.extend(crate::env::build_storage_pod_env(&config.storage_pod_cfg));
-                            env.extend(graft.env);
-                            env.extend(crate::env::build_otel_pod_env(&config.otel_pod_cfg));
-                            env.extend(crate::env::build_config_file_env(&config.config_file_cfg));
-                            crate::env::merge_env(env, config.extra_env.iter().cloned())
-                        }),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }),
+                spec: Some(build_step_pod_spec(
+                    config,
+                    step_keys,
+                    mapping_key,
+                    overrides,
+                )),
             },
             ..Default::default()
         }),
@@ -606,6 +623,19 @@ mod tests {
         );
         assert!(ladder.will_retry(FailureReason::OutOfMemory, &[]));
         assert!(!ladder.will_retry(FailureReason::Error, &[]));
+    }
+
+    #[test]
+    fn step_job_runs_the_shared_step_pod_spec() {
+        let config = test_config();
+        let job = build_step_job(&config, "big_join");
+        let pod = build_step_pod_spec(
+            &config,
+            &["big_join".to_string()],
+            None,
+            &StepJobOverrides::default(),
+        );
+        assert_eq!(job.spec.unwrap().template.spec.unwrap(), pod);
     }
 
     #[test]
