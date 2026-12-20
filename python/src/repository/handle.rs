@@ -935,16 +935,15 @@ impl RepoHandle {
 
         // Neither the backend nor this process runs it: the executor that
         // started it is gone (e.g. its pod was replaced mid-run), so nothing
-        // would ever read the flag and end the run. End it here.
+        // would ever read the flag and end the run. End it here. Its slot
+        // claims stay until their leases expire: the registry is per process,
+        // so another process may still be executing the run.
         if !has_executor {
             let canceled = storage
                 .cancel_run_if_active(run_id, now_ts())
                 .await
                 .map_err(|e| ExecutionError::new_err(format!("failed to cancel run: {e}")))?;
             if canceled {
-                if let Err(e) = storage.free_concurrency_slots_for_run(run_id).await {
-                    tracing::warn!(target: "rivers::repo", run_id = %run_id, error = %e, "failed to free concurrency slots of canceled run");
-                }
                 tracing::info!(target: "rivers::repo", run_id = %run_id, "run without an executor canceled");
                 return Ok(true);
             }
