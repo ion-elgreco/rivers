@@ -1001,15 +1001,24 @@ def test_rerun_rejects_run_from_another_code_location(grpc_stubs, storage, monke
 
 
 @pytest.fixture
-def slow_grpc_channel(grpc_stubs, storage):
-    """gRPC server with a slow job (no run queue) — runs execute on background thread."""
-    import time as _time
+def slow_step_gate():
+    """`started` is set when `slow_step` begins; it then runs until `release`
+    is set, for at most 5s."""
+    import threading
+    from types import SimpleNamespace
 
+    return SimpleNamespace(started=threading.Event(), release=threading.Event())
+
+
+@pytest.fixture
+def slow_grpc_channel(grpc_stubs, storage, slow_step_gate):
+    """gRPC server with a slow job (no run queue) — runs execute on background thread."""
     handler = DictIOHandler()
 
     @rs.Asset(io_handler=handler)
     def slow_step():
-        _time.sleep(5)
+        slow_step_gate.started.set()
+        slow_step_gate.release.wait(5)
         return 1
 
     @rs.Asset(io_handler=handler)
@@ -1031,14 +1040,13 @@ def slow_grpc_channel(grpc_stubs, storage):
 
     pb2, pb2_grpc = grpc_stubs
     yield channel, pb2, pb2_grpc, repo, storage
+    slow_step_gate.release.set()
     channel.close()
     repo._stop_grpc_server()
 
 
-def test_cancel_run_during_execution(slow_grpc_channel):
+def test_cancel_run_during_execution(slow_grpc_channel, slow_step_gate):
     """CancelRun gRPC cancels an actively executing run with local backend."""
-    import time
-
     channel, pb2, pb2_grpc, _, storage = slow_grpc_channel
     stub = pb2_grpc.CodeLocationServiceStub(channel)
 
@@ -1046,32 +1054,17 @@ def test_cancel_run_during_execution(slow_grpc_channel):
     assert resp.run_id
     run_id = resp.run_id
 
-    # Wait for run to start
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        runs = storage.get_runs(limit=10)
-        run = next((r for r in runs if r.run_id == run_id), None)
-        if run and run.status == "Started":
-            break
-        time.sleep(0.1)
-
+    # Cancel while slow_step executes, and hold it there until checked.
+    assert slow_step_gate.started.wait(10)
     cancel_resp = stub.CancelRun(pb2.CancelRunRequest(run_id=run_id))
     assert cancel_resp.success
     assert storage.is_cancelled(run_id)
     # The executor is alive, so it ends the run itself once slow_step returns.
     assert storage.get_run(run_id).status == "Started"
+    slow_step_gate.release.set()
 
-    # Wait for run to finish (slow_step completes, after_slow skipped due to cancel)
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        runs = storage.get_runs(limit=10)
-        run = next((r for r in runs if r.run_id == run_id), None)
-        if run and run.status in ("Success", "Failure"):
-            break
-        time.sleep(0.2)
-
-    assert run is not None
-    assert run.status == "Canceled"
+    # slow_step completes, after_slow is skipped due to the cancel.
+    assert wait_until(lambda: storage.get_run(run_id).status == "Canceled", timeout=15)
 
 
 def test_cancel_run_before_its_launch_executes(slow_grpc_channel, monkeypatch):
