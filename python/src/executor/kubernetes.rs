@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -163,6 +164,41 @@ impl KubernetesBackend {
     }
 }
 
+/// Fire the failure hooks of a step whose last attempt died before it could
+/// (OOM kill, eviction): the pod runs its own hooks on every other final
+/// failure, so without this such a step fails silently. The hook sees no
+/// `config` — that instance only ever existed in the pod.
+fn run_failure_hooks_for_dead_pod(
+    py: Python,
+    ctx: &BatchContext,
+    step_name: Option<&String>,
+    instance_name: &str,
+    reason: FailureReason,
+) {
+    // Asset hooks carry materialize semantics; action runs don't fire them.
+    if !ctx.scope.plan.is_materialize() {
+        return;
+    }
+    let Some(node) = step_name
+        .and_then(|name| ctx.repo.node_map.get(name))
+        .filter(|node| node.has_failure_hooks())
+    else {
+        return;
+    };
+    super::ops::run_failure_hooks(
+        py,
+        node,
+        instance_name,
+        ctx.scope.run_id,
+        &format!(
+            "K8s step pod for '{instance_name}' died before reporting a failure ({})",
+            reason.as_str()
+        ),
+        node.metadata().cloned(),
+        None,
+    );
+}
+
 async fn create_or_adopt_k8s_job(
     client: &kube_client::Client,
     namespace: &str,
@@ -220,8 +256,51 @@ enum StepPollOutcome {
         /// MRO class names from the recorded StepFailure event; empty when
         /// the pod died without writing one (e.g. OOM kill).
         exc_types: Vec<String>,
+        /// The pod recorded this failure itself. False when it died first and
+        /// the reason comes from pod status — then it ran no failure hooks.
+        recorded: bool,
     },
     Cancelled,
+}
+
+/// How one step instance's retry ladder ended.
+struct StepLadderEnd {
+    instance_name: String,
+    success: bool,
+    /// Reason of a final failure whose pod died before recording it (OOM
+    /// kill, eviction). The pod fires the failure hooks of every other final
+    /// failure; for this one the run pod has to.
+    died_unrecorded: Option<FailureReason>,
+}
+
+impl StepLadderEnd {
+    fn succeeded(instance_name: String) -> Self {
+        Self {
+            instance_name,
+            success: true,
+            died_unrecorded: None,
+        }
+    }
+
+    /// Failed with nothing left for the run pod to do: the pod reported the
+    /// failure (and ran its hooks), the run was cancelled, or the step never
+    /// started.
+    fn failed(instance_name: String) -> Self {
+        Self {
+            instance_name,
+            success: false,
+            died_unrecorded: None,
+        }
+    }
+
+    /// The ladder gave up on a failure classified as `reason`.
+    fn gave_up(instance_name: String, reason: FailureReason, recorded: bool) -> Self {
+        Self {
+            instance_name,
+            success: false,
+            died_unrecorded: (!recorded && reason != FailureReason::Cancelled).then_some(reason),
+        }
+    }
 }
 
 /// Terminal reason for a failed step pod. An OOM-killed pod dies before the
@@ -328,7 +407,11 @@ async fn poll_step_attempt(
                         .and_then(|ev| retry_meta::value(&ev.metadata, retry_meta::EXC_TYPE))
                         .map(retry_meta::decode_exc_types)
                         .unwrap_or_default();
-                    return StepPollOutcome::Failed { reason, exc_types };
+                    return StepPollOutcome::Failed {
+                        reason,
+                        exc_types,
+                        recorded: true,
+                    };
                 }
             }
             Err(e) => {
@@ -375,6 +458,7 @@ async fn poll_step_attempt(
                             return StepPollOutcome::Failed {
                                 reason,
                                 exc_types: vec![],
+                                recorded: false,
                             };
                         }
                     }
@@ -424,7 +508,7 @@ async fn run_step_with_retries(
     semaphore: Option<Arc<Semaphore>>,
     cancelled: Arc<AtomicBool>,
     spec: StepJobSpec,
-) -> (String, bool) {
+) -> StepLadderEnd {
     let executor_base = Compute {
         cpu: Some(config.worker_cpu.clone()),
         memory: Some(config.worker_memory.clone()),
@@ -496,6 +580,7 @@ async fn run_step_with_retries(
         let overrides = StepJobOverrides {
             attempt,
             compute: Some(&compute),
+            retry_policy: spec.policy.as_ref(),
         };
         let job = match &spec.mapping_key {
             Some(key) => rivers_k8s::executor::build_mapped_step_job_with(
@@ -519,7 +604,7 @@ async fn run_step_with_retries(
                 error = %e,
                 "failed to create step Job"
             );
-            return (spec.instance_name, false);
+            return StepLadderEnd::failed(spec.instance_name);
         }
         let outcome = poll_step_attempt(
             &client,
@@ -533,16 +618,20 @@ async fn run_step_with_retries(
         )
         .await;
         drop(permit);
-        let (reason, exc_types) = match outcome {
-            StepPollOutcome::Success => return (spec.instance_name, true),
-            StepPollOutcome::Cancelled => return (spec.instance_name, false),
-            StepPollOutcome::Failed { reason, exc_types } => (reason, exc_types),
+        let (reason, exc_types, recorded) = match outcome {
+            StepPollOutcome::Success => return StepLadderEnd::succeeded(spec.instance_name),
+            StepPollOutcome::Cancelled => return StepLadderEnd::failed(spec.instance_name),
+            StepPollOutcome::Failed {
+                reason,
+                exc_types,
+                recorded,
+            } => (reason, exc_types, recorded),
         };
         let Some(policy) = &spec.policy else {
-            return (spec.instance_name, false);
+            return StepLadderEnd::gave_up(spec.instance_name, reason, recorded);
         };
         if !should_retry(policy, reason, &exc_types, attempt) {
-            return (spec.instance_name, false);
+            return StepLadderEnd::gave_up(spec.instance_name, reason, recorded);
         }
         if let Some(esc) = &policy.escalate {
             compute = rivers_k8s::compute::escalate_compute(compute, esc, reason);
@@ -571,7 +660,7 @@ async fn run_step_with_retries(
             "step failed, retrying"
         );
         if sleep_unless_cancelled(&cancelled, delay).await {
-            return (spec.instance_name, false);
+            return StepLadderEnd::failed(spec.instance_name);
         }
         attempt += 1;
     }
@@ -588,7 +677,7 @@ async fn run_jobs_to_completion(
     config: Arc<rivers_k8s::executor::K8sStepExecutorConfig>,
     max_concurrent: Option<usize>,
     specs: Vec<StepJobSpec>,
-) -> Vec<(String, bool)> {
+) -> Vec<StepLadderEnd> {
     let semaphore = max_concurrent.map(|n| Arc::new(Semaphore::new(n)));
     let mut join_set = JoinSet::new();
 
@@ -689,6 +778,10 @@ impl ExecutorBackend for KubernetesBackend {
             })
             .collect();
 
+        let step_names: HashMap<String, String> = specs
+            .iter()
+            .map(|s| (s.instance_name.clone(), s.step_name.clone()))
+            .collect();
         let namespace = self.namespace.clone();
         let max_concurrent = self.max_concurrent_steps;
         let storage = Arc::clone(ctx.sink.storage.backend());
@@ -696,7 +789,7 @@ impl ExecutorBackend for KubernetesBackend {
         let code_location_id = self.code_location_id.clone();
         let config = Arc::new(config);
 
-        let results: Vec<(String, bool)> = py.detach(move || {
+        let results: Vec<StepLadderEnd> = py.detach(move || {
             rt().block_on(run_jobs_to_completion(
                 client,
                 namespace,
@@ -712,14 +805,25 @@ impl ExecutorBackend for KubernetesBackend {
         // Step pods emit their own StepStart/StepSuccess/StepFailure events to
         // SurrealDB. The coordinator only needs to track failures for execution
         // plan progression — no event emission needed here.
-        for (instance_name, success) in &results {
-            if !success {
-                ctx.state.mark_failed(instance_name.clone());
-                failures.push((
-                    instance_name.clone(),
-                    ExecutionError::new_err(format!("K8s step pod failed for '{instance_name}'")),
-                ));
+        for end in &results {
+            if end.success {
+                continue;
             }
+            let instance_name = &end.instance_name;
+            if let Some(reason) = end.died_unrecorded {
+                run_failure_hooks_for_dead_pod(
+                    py,
+                    ctx,
+                    step_names.get(instance_name),
+                    instance_name,
+                    reason,
+                );
+            }
+            ctx.state.mark_failed(instance_name.clone());
+            failures.push((
+                instance_name.clone(),
+                ExecutionError::new_err(format!("K8s step pod failed for '{instance_name}'")),
+            ));
         }
     }
 }

@@ -30,6 +30,8 @@ from rivers import (
     Compute,
     ComputeEscalation,
     Executor,
+    Hook,
+    HookContext,
     InMemoryIOHandler,
     Job,
     Outcome,
@@ -278,6 +280,47 @@ k8s_oom_no_retry_job = Job(
 )
 
 
+# --- Failure hooks under retries ---
+#
+# The hook prints one marker line per call; the integration tests count the
+# lines in the logs of the step pods and of the run pod.
+
+
+@Hook.failure
+def announce_failure(context: HookContext):
+    where = "step-pod" if os.environ.get("RIVERS_STEP_POD") == "1" else "run-pod"
+    print(
+        f"RIVERS_TEST_FAILURE_HOOK asset={context.asset_name} in={where}: "
+        f"{context.error}",
+        flush=True,
+    )
+
+
+@Asset(io_handler=s3_io, retry=RetryPolicy(max_retries=1), hooks=[announce_failure])
+def hook_always_fails():
+    raise RuntimeError("fails on both attempts — the hook fires on the second")
+
+
+k8s_hook_retry_job = Job(
+    name="k8s_hook_retry_job",
+    assets=[hook_always_fails],
+)
+
+
+@Asset(io_handler=s3_io, hooks=[announce_failure])
+def hook_oom():
+    # OOM-killed with no retry: the pod never reaches its failure hook, so the
+    # run pod has to fire it.
+    buf = _allocate_mib(250)
+    return Output(value={"allocated_mib": len(buf) // (1024 * 1024)})
+
+
+k8s_hook_oom_job = Job(
+    name="k8s_hook_oom_job",
+    assets=[hook_oom],
+)
+
+
 @Asset(io_handler=s3_io, retry=RetryPolicy(max_retries=1, retry_on=[ValueError]))
 def exc_match_listed():
     raise ValueError("listed exception type — retried once, then budget spent")
@@ -430,6 +473,8 @@ all_assets = [
     retry_always_fails,
     oom_hungry,
     oom_no_retry,
+    hook_always_fails,
+    hook_oom,
     exc_match_listed,
     exc_match_unlisted,
     multi_retry,
@@ -473,6 +518,8 @@ repo = CodeRepository(
         k8s_retry_exhausted_job,
         k8s_oom_escalation_job,
         k8s_oom_no_retry_job,
+        k8s_hook_retry_job,
+        k8s_hook_oom_job,
         k8s_exc_listed_job,
         k8s_exc_unlisted_job,
         k8s_multi_retry_job,

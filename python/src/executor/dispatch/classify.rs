@@ -99,6 +99,16 @@ pub(crate) fn classify_step(
             && node.has_failure_hooks()
         {
             Python::attach(|py| {
+                // Same rule as `handle_failure`: in a K8s step pod, a failure
+                // the run pod will retry is not the step's failure yet. The
+                // error is the one recorded above, so both sides classify it
+                // alike.
+                if super::failure::pyerr_retried_by_run_pod(
+                    py,
+                    &ExecutionError::new_err(msg.to_string()),
+                ) {
+                    return;
+                }
                 ops::run_failure_hooks(
                     py,
                     node,

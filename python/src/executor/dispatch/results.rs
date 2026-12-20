@@ -701,7 +701,8 @@ pub(crate) fn emit_captured_logs(ctx: &mut BatchContext, step_name: &str, logs: 
 }
 
 /// Emit a `StepFailure` event for every name in `event_names`, mark each
-/// failed, run failure hooks once (scoped to `name_for_hooks`), and push the
+/// failed, run failure hooks once (scoped to `name_for_hooks`; skipped in a
+/// K8s step pod whose failed attempt the run pod will retry), and push the
 /// error onto `failures` for every name in `event_names`. A multi-asset that
 /// failed after all its outputs completed has no such name: its own name takes
 /// the error. The original `error` is preserved so the caller-visible
@@ -738,7 +739,10 @@ pub(crate) fn handle_failure(
         ctx.state.mark_failed(name.clone());
     }
     // Asset hooks carry materialize semantics; action runs don't fire them.
+    // Failure hooks fire once per step: an attempt the run pod will retry is
+    // not the step's failure yet.
     if ctx.scope.plan.is_materialize()
+        && !super::failure::retried_by_run_pod(classified.0, &classified.1)
         && let Some(node) = ctx.repo.node_map.get(&step.name)
         && node.has_failure_hooks()
     {

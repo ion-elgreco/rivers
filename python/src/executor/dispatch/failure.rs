@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyMemoryError, PyTimeoutError};
 use pyo3::prelude::*;
-use rivers_core::execution::retry::{FailureReason, RetryPolicy, compute_delay, should_retry};
+use rivers_core::execution::retry::{
+    FailureReason, RetryPolicy, StepLadder, compute_delay, should_retry,
+};
 use rivers_core::storage::any::AnyStorage;
 use rivers_core::storage::{EventType, StorageBackend};
 
@@ -49,6 +51,28 @@ pub(crate) fn classify_pyerr(py: Python, err: &PyErr) -> (FailureReason, Vec<Str
         FailureReason::Error
     };
     (reason, mro_names)
+}
+
+/// Inside a K8s step pod: will the run pod retry a failure classified as
+/// `reason`? The run pod owns the retry ladder there (the pod itself runs with
+/// no policy), so this is the pod's only way to tell a failed attempt from the
+/// step's final failure. Always false outside a step pod.
+pub(crate) fn retried_by_run_pod(reason: FailureReason, exc_types: &[String]) -> bool {
+    static LADDER: std::sync::OnceLock<StepLadder> = std::sync::OnceLock::new();
+    crate::executor::in_step_pod()
+        && LADDER
+            .get_or_init(StepLadder::from_env)
+            .will_retry(reason, exc_types)
+}
+
+/// [`retried_by_run_pod`] for a failure that is still a `PyErr`; classifies
+/// only inside a step pod.
+pub(crate) fn pyerr_retried_by_run_pod(py: Python, err: &PyErr) -> bool {
+    if !crate::executor::in_step_pod() {
+        return false;
+    }
+    let (reason, exc_types) = classify_pyerr(py, err);
+    retried_by_run_pod(reason, &exc_types)
 }
 
 /// Apply `policy` to a classified failed attempt: `Some(delay)` admits
