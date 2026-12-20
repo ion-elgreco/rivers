@@ -114,6 +114,9 @@ pub(crate) fn run_plan(py: Python, args: RunPlanArgs) -> PyResult<PyRunResult> {
 
 fn drive(py: Python, args: RunPlanArgs, applied: &Applied<'_>) -> PyResult<PyRunResult> {
     let node_names = args.plan.all_asset_names();
+    // Before the record turns `Started`, so a cancel never sees a started
+    // run of this process as orphaned.
+    let _live = super::live_runs::LiveRunGuard::enter(&args.run_id);
 
     let (started, stored_key) = py.detach(|| -> PyResult<(bool, Option<PartitionKey>)> {
         match args.init {

@@ -216,6 +216,7 @@ impl AnyStorage {
         fn get_all_backfills_summary() -> Result<BackfillsSummary>;
         fn get_backfills_summary(code_location_id: &str) -> Result<BackfillsSummary>;
         fn fail_run_if_active(run_id: &str, end_time: i64) -> Result<bool>;
+        fn cancel_run_if_active(run_id: &str, end_time: i64) -> Result<bool>;
         fn enqueue_run(record: &RunRecord) -> Result<()>;
         fn enqueue_runs(records: &[RunRecord]) -> Result<()>;
     }

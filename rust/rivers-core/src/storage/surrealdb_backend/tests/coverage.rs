@@ -1231,6 +1231,51 @@ async fn fail_run_if_active_leaves_terminal_runs_alone() {
     assert_eq!(rec.end_time, Some(200));
 }
 
+/// Canceling a run without an executor only lands on active runs: one that
+/// ended keeps its status.
+#[tokio::test]
+async fn cancel_run_if_active_leaves_terminal_runs_alone() {
+    let storage = make_storage().await;
+
+    let mut run = RunRecord {
+        run_id: "done".to_string(),
+        code_location_id: DEFAULT_CODE_LOCATION_ID.to_string(),
+        job_name: None,
+        status: RunStatus::Success,
+        start_time: 100,
+        end_time: Some(150),
+        execution_start_time: Some(100),
+        tags: vec![],
+        node_names: vec!["a".to_string()],
+        priority: 0,
+        partition_key: None,
+        block_reason: None,
+        launched_by: LaunchedBy::Manual { user: None },
+        action: None,
+        config: None,
+    };
+    storage.create_run(&run).await.unwrap();
+    assert!(
+        !storage.cancel_run_if_active("done", 200).await.unwrap(),
+        "terminal run must be left alone"
+    );
+    let rec = storage.get_run("done").await.unwrap().unwrap();
+    assert_eq!(rec.status, RunStatus::Success, "status stomped");
+    assert_eq!(rec.end_time, Some(150));
+
+    run.run_id = "orphan".to_string();
+    run.status = RunStatus::Started;
+    run.end_time = None;
+    storage.create_run(&run).await.unwrap();
+    assert!(
+        storage.cancel_run_if_active("orphan", 200).await.unwrap(),
+        "active run must be canceled"
+    );
+    let rec = storage.get_run("orphan").await.unwrap().unwrap();
+    assert_eq!(rec.status, RunStatus::Canceled);
+    assert_eq!(rec.end_time, Some(200));
+}
+
 /// Status-only keyed failures floor at run END: a whole-asset deletion
 /// landing mid-run (start < deletion < end) must not outrank the failure —
 /// every other reader of the supersession rule uses the end-time basis.

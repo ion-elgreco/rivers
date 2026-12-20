@@ -920,13 +920,33 @@ impl RepoHandle {
             return Ok(true);
         }
 
-        match run_backend.terminate_run(run_id).await {
+        let has_executor = match run_backend.terminate_run(run_id).await {
             Ok(true) => {
-                tracing::info!(target: "rivers::repo", run_id = %run_id, "run terminated via backend")
+                tracing::info!(target: "rivers::repo", run_id = %run_id, "run terminated via backend");
+                true
             }
-            Ok(false) => {}
+            Ok(false) => crate::executor::live_runs::is_live(run_id),
             Err(e) => {
-                tracing::warn!(target: "rivers::repo", run_id = %run_id, error = %e, "backend terminate_run failed")
+                tracing::warn!(target: "rivers::repo", run_id = %run_id, error = %e, "backend terminate_run failed");
+                // Unknown: leave the run to its executor, if any.
+                true
+            }
+        };
+
+        // Neither the backend nor this process runs it: the executor that
+        // started it is gone (e.g. its pod was replaced mid-run), so nothing
+        // would ever read the flag and end the run. End it here.
+        if !has_executor {
+            let canceled = storage
+                .cancel_run_if_active(run_id, now_ts())
+                .await
+                .map_err(|e| ExecutionError::new_err(format!("failed to cancel run: {e}")))?;
+            if canceled {
+                if let Err(e) = storage.free_concurrency_slots_for_run(run_id).await {
+                    tracing::warn!(target: "rivers::repo", run_id = %run_id, error = %e, "failed to free concurrency slots of canceled run");
+                }
+                tracing::info!(target: "rivers::repo", run_id = %run_id, "run without an executor canceled");
+                return Ok(true);
             }
         }
 

@@ -842,6 +842,21 @@ async fn test_finished_backfill_run_keeps_its_latest_outcome() {
 }
 
 #[tokio::test]
+async fn test_canceling_a_started_run_without_executor_counts_for_its_backfill() {
+    let temp_dir = test_temp_dir::test_temp_dir!();
+    let storage = make_disk_storage(temp_dir.as_path_untracked()).await;
+    in_progress_backfill(&storage, &[keys(&["a"])], 1).await;
+    backfill_child(&storage, "ra", 0, &["a"], RunStatus::Started).await;
+
+    assert!(storage.cancel_run_if_active("ra", 2).await.unwrap());
+    assert_eq!(counts(&storage).await, (0, 0, 1));
+    assert_eq!(
+        storage.try_complete_backfill("bf").await.unwrap(),
+        Some(BackfillStatus::Canceled)
+    );
+}
+
+#[tokio::test]
 async fn test_successful_run_counts_the_partitions_it_failed_one_by_one() {
     let temp_dir = test_temp_dir::test_temp_dir!();
     let storage = make_disk_storage(temp_dir.as_path_untracked()).await;
