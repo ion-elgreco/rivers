@@ -32,6 +32,7 @@ fn event_row_class(evt: &StoredEvent) -> &'static str {
         EventType::StepSuccess => "log-row--success",
         EventType::StepFailure => "log-row--error",
         EventType::StepRetry => "log-row--warn",
+        EventType::StepQueued => "log-row--info",
         EventType::Materialization => "log-row--success",
         EventType::Observation => "log-row--info",
         EventType::RunQueued | EventType::RunDequeued => "log-row--info",
@@ -71,6 +72,21 @@ fn event_info(evt: &StoredEvent) -> String {
             }
             if let Some(d) = metadata_value(evt, "rivers/next_delay_ms") {
                 s.push_str(&format!(" in {d}ms"));
+            }
+            s
+        }
+        EventType::StepQueued => {
+            let mut s = "Queued in Armada".to_string();
+            if let Some(queue) = metadata_value(evt, "rivers/armada_queue") {
+                s.push_str(&format!(" (queue {queue})"));
+            }
+            match metadata_value(evt, "rivers/armada_url") {
+                Some(url) => s.push_str(&format!(": {url}")),
+                None => {
+                    if let Some(job) = metadata_value(evt, "rivers/armada_job_id") {
+                        s.push_str(&format!(": job {job}"));
+                    }
+                }
             }
             s
         }
