@@ -135,7 +135,6 @@ mod tests {
             job_id: "j1".into(),
             cluster_id: "cluster-a".into(),
             node_name: "node-7".into(),
-            ..Default::default()
         }));
         assert_eq!(
             job_update(&running),
