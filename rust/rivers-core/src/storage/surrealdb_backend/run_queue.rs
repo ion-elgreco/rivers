@@ -77,14 +77,32 @@ impl SurrealStorage {
     /// process died). Returns whether a row matched — `false` means the run
     /// already ended and keeps its status.
     pub async fn cancel_run_if_active(&self, run_id: &str, end_time: i64) -> Result<bool> {
-        let (canceled, stored) = retry::with_retry(&self.retry_config, || async {
+        let (canceled, stored) = self
+            .cancel_run_from(run_id, &["NotStarted", "Queued", "Started"], end_time)
+            .await?;
+        self.repair_failures_after_status(run_id, stored.as_ref())
+            .await?;
+        Ok(canceled)
+    }
+
+    /// Mark the run `Canceled` while its status is one of `from`, drop its
+    /// waiting steps and record a backfill child's outcome, in one
+    /// transaction. Returns whether this write matched, and the run's status
+    /// afterwards.
+    pub(super) async fn cancel_run_from(
+        &self,
+        run_id: &str,
+        from: &[&str],
+        end_time: i64,
+    ) -> Result<(bool, Option<StoredStatus>)> {
+        let from: Vec<String> = from.iter().map(|s| s.to_string()).collect();
+        retry::with_retry(&self.retry_config, || async {
             let mut response = self
                 .db
                 .query(format!(
                     "BEGIN TRANSACTION;\n\
                      LET $final = (UPDATE runs SET status = 'Canceled', end_time = $end_time \
-                         WHERE run_id = $run_id \
-                         AND status IN ['NotStarted', 'Queued', 'Started'] \
+                         WHERE run_id = $run_id AND status IN $from \
                          RETURN run_id, status, launched_by);\n\
                      DELETE FROM pending_steps WHERE run_id = $run_id;\n\
                      {RECORD_BACKFILL_RUN_OUTCOME}\n\
@@ -93,6 +111,7 @@ impl SurrealStorage {
                      {STATUS_OF_RUN};"
                 ))
                 .bind(("run_id", run_id.to_string()))
+                .bind(("from", from.clone()))
                 .bind(("end_time", end_time))
                 .await
                 .context("failed to cancel run")?
@@ -102,11 +121,7 @@ impl SurrealStorage {
             let stored: Option<StoredStatus> = response.take(last)?;
             Ok((canceled.unwrap_or(false), stored))
         })
-        .await?;
-
-        self.repair_failures_after_status(run_id, stored.as_ref())
-            .await?;
-        Ok(canceled)
+        .await
     }
 
     /// Persist a queued `RunRecord` and emit its `RunQueued` event in one step.

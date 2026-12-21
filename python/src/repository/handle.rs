@@ -944,7 +944,7 @@ impl RepoHandle {
                 .await
                 .map_err(|e| ExecutionError::new_err(format!("failed to cancel run: {e}")))?;
             if canceled {
-                tracing::info!(target: "rivers::repo", run_id = %run_id, "run without an executor canceled");
+                tracing::warn!(target: "rivers::repo", run_id = %run_id, "run without an executor canceled");
                 return Ok(true);
             }
         }
