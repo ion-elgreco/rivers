@@ -99,6 +99,18 @@ pub(crate) fn run_plan(py: Python, args: RunPlanArgs) -> PyResult<PyRunResult> {
         Some(execution) if !super::in_step_pod() => execution.executor(args.executor),
         _ => args.executor.clone(),
     };
+    // Leaving Armada would leave its pools uncounted.
+    if let Executor::Armada { pool_resources, .. } = args.executor
+        && !matches!(executor, Executor::Armada { .. })
+    {
+        super::armada_pools::ensure_armada_pools_run_on_armada(
+            pool_resources,
+            args.node_map,
+            &args.plan.all_asset_names(),
+            &executor,
+            "this run's launch document",
+        )?;
+    }
     let applied = Applied {
         node_map: overlay.as_ref().unwrap_or(args.node_map),
         resources: run_resources.as_ref().map_or(args.resources, |r| &r.map),

@@ -6,6 +6,7 @@
 //! pools; in-process runs sync steps on the calling thread and async steps on
 //! the shared Tokio runtime with bounded concurrency.
 pub mod armada;
+pub mod armada_pools;
 pub mod async_exec;
 pub mod dispatch;
 pub mod event_writer;
@@ -98,6 +99,9 @@ pub enum Executor {
         priority_base: i64,
         /// "hybrid", "rivers" or "armada"; validated by the factory.
         retries: String,
+        /// Armada floating resource of each pool that Armada counts. Filled
+        /// in from the repository's `pool_limits` when it resolves.
+        pool_resources: HashMap<String, String>,
     },
 }
 
@@ -192,6 +196,7 @@ impl Executor {
             priority_class,
             priority_base,
             retries: armada::RetryMode::parse(retries)?.as_str().to_string(),
+            pool_resources: HashMap::new(),
         })
     }
 
@@ -228,6 +233,15 @@ impl Executor {
 }
 
 impl Executor {
+    /// An Armada executor with the repository's Armada-managed pools; any
+    /// other executor unchanged.
+    pub(crate) fn with_armada_pools(mut self, pools: &HashMap<String, String>) -> Self {
+        if let Executor::Armada { pool_resources, .. } = &mut self {
+            *pool_resources = pools.clone();
+        }
+        self
+    }
+
     pub(crate) fn from_metadata(value: &str) -> PyResult<Self> {
         match value {
             "in_process" => Ok(Executor::InProcess {}),
@@ -312,6 +326,7 @@ impl Executor {
                 priority_class,
                 priority_base,
                 retries,
+                pool_resources,
             } => dispatch::execute_level_batch(
                 &armada::ArmadaBackend {
                     queue: queue.clone(),
@@ -327,6 +342,7 @@ impl Executor {
                     priority_class: priority_class.clone(),
                     priority_base: *priority_base,
                     retries: armada::RetryMode::parse(retries).unwrap_or(armada::RetryMode::Hybrid),
+                    pool_resources: pool_resources.clone(),
                 },
                 py,
                 ctx,

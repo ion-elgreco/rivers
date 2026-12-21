@@ -19,6 +19,39 @@ use prost::Message as _;
 /// clear message instead of a submission error.
 pub const MAX_POD_SPEC_BYTES: usize = 65_535;
 
+/// The label Kubernetes puts on every node with the node's name.
+const HOSTNAME_LABEL: &str = "kubernetes.io/hostname";
+
+/// Keep the pod off `nodes`: a required node anti-affinity on the host name.
+/// Armada accepts required node affinity (it rejects only the preferred
+/// kind). Node names are per cluster, so a node of the same name elsewhere is
+/// avoided too, which costs nothing.
+pub fn avoid_nodes<'a>(spec: &mut armada::PodSpec, nodes: impl IntoIterator<Item = &'a String>) {
+    let values: Vec<String> = nodes.into_iter().cloned().collect();
+    if values.is_empty() {
+        return;
+    }
+    let requirement = armada::NodeSelectorRequirement {
+        key: Some(HOSTNAME_LABEL.to_string()),
+        operator: Some("NotIn".to_string()),
+        values,
+    };
+    let selector = spec
+        .affinity
+        .get_or_insert_with(Default::default)
+        .node_affinity
+        .get_or_insert_with(Default::default)
+        .required_during_scheduling_ignored_during_execution
+        .get_or_insert_with(Default::default);
+    // Terms are alternatives: the requirement has to hold in each of them.
+    if selector.node_selector_terms.is_empty() {
+        selector.node_selector_terms.push(Default::default());
+    }
+    for term in &mut selector.node_selector_terms {
+        term.match_expressions.push(requirement.clone());
+    }
+}
+
 pub fn to_armada_pod_spec(spec: &k8s::PodSpec) -> anyhow::Result<armada::PodSpec> {
     ensure!(
         spec.volumes.as_ref().is_none_or(Vec::is_empty),
@@ -141,6 +174,38 @@ fn env_source(s: &k8s::EnvVarSource) -> anyhow::Result<armada::EnvVarSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avoided_nodes_become_a_required_anti_affinity() {
+        let mut spec = armada::PodSpec::default();
+        avoid_nodes(&mut spec, &[]);
+        assert!(spec.affinity.is_none(), "nothing to avoid, nothing set");
+
+        avoid_nodes(&mut spec, &["node-a".to_string(), "node-b".to_string()]);
+        let node_affinity = spec
+            .affinity
+            .as_ref()
+            .unwrap()
+            .node_affinity
+            .as_ref()
+            .unwrap();
+        assert!(
+            node_affinity
+                .preferred_during_scheduling_ignored_during_execution
+                .is_empty(),
+            "Armada rejects preferred node affinity"
+        );
+        let terms = &node_affinity
+            .required_during_scheduling_ignored_during_execution
+            .as_ref()
+            .unwrap()
+            .node_selector_terms;
+        assert_eq!(terms.len(), 1);
+        let requirement = &terms[0].match_expressions[0];
+        assert_eq!(requirement.key.as_deref(), Some("kubernetes.io/hostname"));
+        assert_eq!(requirement.operator.as_deref(), Some("NotIn"));
+        assert_eq!(requirement.values, ["node-a", "node-b"]);
+    }
 
     fn step_pod() -> k8s::PodSpec {
         let resources = BTreeMap::from([

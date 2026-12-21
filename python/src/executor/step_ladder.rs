@@ -44,6 +44,10 @@ pub(super) struct RemoteStep {
     /// Per-asset compute; axes left unset fall back to the backend's
     /// [`AttemptBackend::base_compute`].
     pub compute: Option<Compute>,
+    /// The pools the step claims, for a backend whose pods leave the claim
+    /// to the orchestrator.
+    pub pools: Arc<[(String, u32)]>,
+    pub asset_scope: Option<Arc<rivers_core::storage::AssetScope>>,
 }
 
 impl RemoteStep {
@@ -59,6 +63,8 @@ impl RemoteStep {
                     mapping_key: inst.mapping_key.clone(),
                     policy: ctx.retry_policy_for(step).cloned(),
                     compute: ctx.compute_for(step).cloned(),
+                    pools: Arc::clone(&inst.pools),
+                    asset_scope: inst.asset_scope.clone(),
                 }
             })
             .collect()

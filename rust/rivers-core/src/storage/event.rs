@@ -50,6 +50,10 @@ pub mod queued_meta {
     /// Address of the job in Armada's UI; set only when the installation says
     /// where that UI is.
     pub const ARMADA_URL: &str = "rivers/armada_url";
+    /// On a `StepStart`: the id Armada gave the try of the job that started
+    /// the step. New for each try, so the distinct ids of a step count how
+    /// often Armada ran it.
+    pub const ARMADA_RUN_ID: &str = "rivers/armada_run_id";
 }
 
 impl EventType {

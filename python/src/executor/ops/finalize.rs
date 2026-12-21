@@ -43,13 +43,33 @@ fn emit_step_event(
     });
 }
 
+/// What a `StepStart` says about where the step runs: inside an Armada job,
+/// which try of the job this is (Armada's cluster agent sets the variable).
+fn step_start_metadata() -> Vec<(String, String)> {
+    static ARMADA_RUN_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ARMADA_RUN_ID
+        .get_or_init(|| {
+            std::env::var("ARMADA_JOB_RUN_ID")
+                .ok()
+                .filter(|id| !id.is_empty() && crate::executor::in_step_pod())
+        })
+        .iter()
+        .map(|id| {
+            (
+                rivers_core::storage::queued_meta::ARMADA_RUN_ID.to_string(),
+                id.clone(),
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn emit_step_start(writer: &EventWriter, run_id: &str, step_name: &str, ts: i64) {
     emit_step_event(
         writer,
         run_id,
         step_name,
         EventType::StepStart,
-        Vec::new(),
+        step_start_metadata(),
         ts,
         None,
     );
@@ -82,7 +102,7 @@ pub(crate) fn step_start_record(
         run_id: run_id.to_string(),
         partition_key: None,
         timestamp: ts,
-        metadata: Vec::new(),
+        metadata: step_start_metadata(),
         input_data_versions: vec![],
     }
 }

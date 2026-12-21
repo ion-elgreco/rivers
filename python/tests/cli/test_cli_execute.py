@@ -788,3 +788,37 @@ def test_the_failure_of_a_run_names_the_partitions_that_ran(
         key for kind, key in store._stored_keys(run_id)[1] if kind == "StepFailure"
     ]
     assert failures == [failed]
+
+
+def test_armada_attempt_counts_the_tries_armada_made_before_this_one():
+    """When Armada retries a job it starts the same pod spec again, so the
+    pod cannot read its attempt from the spec. Each try records its Armada
+    run id on StepStart; the other ids recorded for the step came first."""
+    from types import SimpleNamespace
+
+    from rivers.cli.run import _armada_attempt
+
+    def start(asset_key, armada_run_id=None):
+        metadata = [("rivers/armada_run_id", armada_run_id)] if armada_run_id else []
+        return SimpleNamespace(
+            event_type="StepStart", asset_key=asset_key, metadata=metadata
+        )
+
+    events = [
+        start("orders", "run-a"),
+        start("orders", "run-b"),
+        start("orders", "run-b"),  # a multi-asset step starts once per output
+        start("customers", "run-z"),  # another step's tries do not count
+        start("orders"),  # a start outside Armada carries no id
+        SimpleNamespace(
+            event_type="StepFailure",
+            asset_key="orders",
+            metadata=[("rivers/armada_run_id", "not-a-start")],
+        ),
+    ]
+    storage = SimpleNamespace(get_events_for_run=lambda run_id: events)
+
+    assert _armada_attempt(storage, "r", "orders", "run-c") == 3
+    # This try's own StepStart may already be recorded.
+    assert _armada_attempt(storage, "r", "orders", "run-b") == 2
+    assert _armada_attempt(storage, "r", "fresh", "run-a") == 1

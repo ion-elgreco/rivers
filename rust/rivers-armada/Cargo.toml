@@ -31,4 +31,7 @@ reqwest = { workspace = true, features = ["rustls", "json"] }
 url.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["server", "router", "transport"] }
+tower-service = "0.3"

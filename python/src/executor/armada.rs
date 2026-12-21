@@ -4,12 +4,13 @@
 //! module supplies what an attempt is on Armada — a submitted job, and the
 //! events of the run's job set that say how it ended.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::EnvVar;
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use pyo3::prelude::*;
 use rivers_armada::client::Armada;
 use rivers_armada::config::ArmadaConfig;
@@ -21,15 +22,19 @@ use rivers_core::execution::retry::{
     ENV_STEP_FAILURE_HOOKS, FailureReason, STEP_FAILURE_HOOKS_ORCHESTRATOR,
 };
 use rivers_core::storage::any::AnyStorage;
-use rivers_core::storage::{EventRecord, EventType, StorageBackend, queued_meta};
+use rivers_core::storage::{
+    EventRecord, EventType, ScopedStorageHandle, StorageBackend, queued_meta,
+};
 use rivers_k8s::env::StoragePodConfig;
 use rivers_k8s::executor::{K8sStepExecutorConfig, StepJobOverrides};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, mpsc};
 
 use crate::errors::{ConfigurationError, ExecutionError};
 use crate::runtime::rt;
 
+use super::dispatch::pool_claim::{ClaimCancelled, PoolGuard};
 use super::dispatch::{BatchContext, ExecutorBackend, StepInstance};
+use super::event_writer::WriterMsg;
 use super::step_ladder::{
     AttemptBackend, AttemptOutcome, POLL_INTERVAL, RemoteStep, record_ladder_ends,
     recorded_outcome, run_steps_to_completion,
@@ -94,6 +99,8 @@ pub(crate) struct ArmadaBackend {
     pub priority_class: Option<String>,
     pub priority_base: i64,
     pub retries: RetryMode,
+    /// Armada floating resource of each pool that Armada counts.
+    pub pool_resources: HashMap<String, String>,
 }
 
 /// Process-scoped Armada connection: one per run pod, not per level batch.
@@ -194,6 +201,10 @@ impl ArmadaBackend {
                     .map_err(|e| anyhow::anyhow!("could not read {path}: {e}"))?;
                 extra_env.push(value_env(ENV_CONFIG_INLINE, text));
             }
+            extra_env.push(value_env(
+                super::armada_pools::ENV_STEP_POOLS,
+                super::armada_pools::STEP_POOLS_ORCHESTRATOR,
+            ));
             if self.retries == RetryMode::Armada {
                 extra_env.push(value_env(
                     ENV_STEP_FAILURE_HOOKS,
@@ -241,7 +252,10 @@ impl ArmadaBackend {
                 priority: armada_priority(self.priority_base, rivers_priority),
                 priority_class: self.priority_class.clone(),
                 retries: self.retries,
+                pool_resources: self.pool_resources.clone(),
+                claims: None,
                 storage: None,
+                avoid: Mutex::default(),
                 router: Arc::new(Router::default()),
                 config,
             })
@@ -258,8 +272,17 @@ struct ArmadaAttempts {
     priority: f64,
     priority_class: Option<String>,
     retries: RetryMode,
+    pool_resources: HashMap<String, String>,
+    /// What a pool claim needs: the scoped storage handle and the run's
+    /// event channel.
+    claims: Option<(
+        ScopedStorageHandle<AnyStorage>,
+        mpsc::UnboundedSender<WriterMsg>,
+    )>,
     external_job_uri: Option<String>,
     storage: Option<Arc<AnyStorage>>,
+    /// Per step instance, the nodes an attempt died on without a report.
+    avoid: Mutex<HashMap<String, BTreeSet<String>>>,
     router: Arc<Router>,
     config: K8sStepExecutorConfig,
 }
@@ -306,6 +329,24 @@ impl ArmadaAttempts {
             &overrides,
         );
         pod.priority_class_name = self.priority_class.clone();
+        // A pool that Armada counts is a resource the job requests: Armada
+        // keeps the job queued until that many units are free.
+        if let Some(container) = pod.containers.first_mut() {
+            let resources = container.resources.get_or_insert_with(Default::default);
+            for (pool, slots) in step.pools.iter() {
+                if let Some(resource) = self.pool_resources.get(pool) {
+                    let quantity = Quantity(slots.to_string());
+                    resources
+                        .requests
+                        .get_or_insert_with(Default::default)
+                        .insert(resource.clone(), quantity.clone());
+                    resources
+                        .limits
+                        .get_or_insert_with(Default::default)
+                        .insert(resource.clone(), quantity);
+                }
+            }
+        }
         let mut annotations = HashMap::new();
         if self.retries == RetryMode::Rivers {
             annotations.insert(FAIL_FAST_ANNOTATION.to_string(), "true".to_string());
@@ -319,7 +360,14 @@ impl ArmadaAttempts {
                 .collect(),
             annotations,
             external_job_uri: self.external_job_uri.clone(),
-            pod_spec: rivers_armada::pod::to_armada_pod_spec(&pod)?,
+            pod_spec: {
+                let mut spec = rivers_armada::pod::to_armada_pod_spec(&pod)?;
+                rivers_armada::pod::avoid_nodes(
+                    &mut spec,
+                    &self.avoided_nodes(&step.instance_name),
+                );
+                spec
+            },
         }
         .into_item()?;
         let response = self
@@ -399,9 +447,12 @@ impl ArmadaAttempts {
         job_id: &str,
         baseline_failures: usize,
         cancelled: &AtomicBool,
-    ) -> JobEnd {
+    ) -> (JobEnd, Option<String>) {
         let poll_key = step.instance_name.as_str();
         let mut updates = self.router.subscribe(job_id);
+        // The node of the job's latest try, and how many tries Armada made.
+        let mut ran_on: Option<String> = None;
+        let mut armada_tries: u32 = 1;
         let end = loop {
             let update = tokio::select! {
                 update = updates.recv() => update,
@@ -434,6 +485,7 @@ impl ArmadaAttempts {
                         %node,
                         "step job running"
                     );
+                    ran_on = Some(node).filter(|n| !n.is_empty());
                 }
                 Some(JobUpdate::RetriedByArmada { reason }) => {
                     tracing::info!(
@@ -443,6 +495,13 @@ impl ArmadaAttempts {
                         reason = reason.as_str(),
                         "Armada is retrying the step job"
                     );
+                    // With Armada owning the retries they are the step's
+                    // attempts, so the timeline shows them like rivers' own.
+                    // In hybrid mode they stay inside one rivers attempt.
+                    if self.retries == RetryMode::Armada {
+                        self.record_armada_retry(step, armada_tries, reason).await;
+                    }
+                    armada_tries += 1;
                 }
                 Some(JobUpdate::Succeeded) => {
                     break match self
@@ -485,7 +544,71 @@ impl ArmadaAttempts {
             }
         };
         self.router.unsubscribe(job_id);
-        end
+        (end, ran_on)
+    }
+
+    async fn record_armada_retry(&self, step: &RemoteStep, attempt: u32, reason: FailureReason) {
+        for name in &step.event_names {
+            let record = super::ops::step_retry_record(
+                &self.config.code_location_id,
+                self.run_id(),
+                name,
+                attempt,
+                reason,
+                Duration::ZERO,
+                None,
+                rivers_core::util::now_ts(),
+            );
+            let _ = self.storage().store_event(&record).await;
+        }
+    }
+
+    /// Nodes this step should not run on again, as a snapshot.
+    fn avoided_nodes(&self, instance_name: &str) -> Vec<String> {
+        self.avoid
+            .lock()
+            .expect("avoid lock")
+            .get(instance_name)
+            .map(|nodes| nodes.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Claim the step's pools that rivers counts, before its job exists. The
+    /// slot is held while the job waits in Armada's queue and while it runs.
+    /// `Err` is how the attempt ends when the claim fails.
+    async fn claim_pools(&self, step: &RemoteStep) -> Result<Option<PoolGuard>, AttemptOutcome> {
+        let pools: Vec<(String, u32)> = step
+            .pools
+            .iter()
+            .filter(|(pool, _)| !self.pool_resources.contains_key(pool))
+            .cloned()
+            .collect();
+        if pools.is_empty() {
+            return Ok(None);
+        }
+        let (storage, events) = self.claims.as_ref().expect("claims set before use");
+        match PoolGuard::acquire(
+            storage,
+            &pools,
+            step.asset_scope.as_deref(),
+            self.run_id(),
+            &step.instance_name,
+            events.clone(),
+        )
+        .await
+        {
+            Ok(guard) => Ok(Some(guard)),
+            Err(e) if e.is::<ClaimCancelled>() => Err(AttemptOutcome::Cancelled),
+            Err(e) => {
+                tracing::error!(
+                    target: "rivers::armada",
+                    step = %step.instance_name,
+                    error = %format!("{e:#}"),
+                    "failed to claim pool slots"
+                );
+                Err(AttemptOutcome::NotStarted)
+            }
+        }
     }
 
     async fn cancel(&self, job_id: &str) {
@@ -541,6 +664,12 @@ impl AttemptBackend for ArmadaAttempts {
                 0 => name.clone(),
                 n => format!("{name}-p{n}"),
             };
+            // Claimed per job, so a preempted job frees its slots while its
+            // replacement waits for them again.
+            let guard = match self.claim_pools(step).await {
+                Ok(guard) => guard,
+                Err(outcome) => return outcome,
+            };
             let job_id = match self.submit(step, client_id, attempt, compute).await {
                 Ok(job_id) => job_id,
                 Err(e) => {
@@ -550,11 +679,36 @@ impl AttemptBackend for ArmadaAttempts {
                         error = %format!("{e:#}"),
                         "failed to submit step job"
                     );
+                    if let Some(guard) = guard {
+                        guard.release().await;
+                    }
                     return AttemptOutcome::NotStarted;
                 }
             };
             self.record_queued(step, &job_id).await;
-            match self.wait(step, &job_id, baseline_failures, cancelled).await {
+            let (end, ran_on) = self.wait(step, &job_id, baseline_failures, cancelled).await;
+            if let Some(guard) = guard {
+                guard.release().await;
+            }
+            // An attempt that died on a node without reporting anything may
+            // have died of the node: the next one goes elsewhere.
+            if let (
+                JobEnd::Outcome(AttemptOutcome::Failed {
+                    reason: FailureReason::Infrastructure,
+                    recorded: false,
+                    ..
+                }),
+                Some(node),
+            ) = (&end, ran_on)
+            {
+                self.avoid
+                    .lock()
+                    .expect("avoid lock")
+                    .entry(step.instance_name.clone())
+                    .or_default()
+                    .insert(node);
+            }
+            match end {
                 JobEnd::Outcome(AttemptOutcome::Failed {
                     reason, exc_types, ..
                 }) if self.retries == RetryMode::Armada => {
@@ -625,6 +779,7 @@ impl ExecutorBackend for ArmadaBackend {
             }
         };
         backend.storage = Some(Arc::clone(&storage));
+        backend.claims = Some((ctx.sink.storage.clone(), ctx.event_sender()));
 
         let mut steps = RemoteStep::for_instances(ctx, &instances);
         if self.retries == RetryMode::Armada {

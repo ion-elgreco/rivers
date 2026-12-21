@@ -138,6 +138,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<metadata::MetadataValue>()?;
     m.add_class::<schema::PySchemaWrapper>()?;
     m.add_class::<daemon::PyAutomationDaemon>()?;
+    m.add_class::<executor::armada_pools::PyArmadaResource>()?;
     m.add_class::<concurrency::PyRunQueueConfig>()?;
     m.add_class::<concurrency::PyTagConcurrencyLimit>()?;
     m.add_class::<concurrency::PyRunBackendConfig>()?;

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import Any, TypeVar, Union, overload
 
 from rivers._core import (
+    ArmadaResource,
     BashTask,
     Job,
     RetryPolicy,
@@ -176,7 +177,7 @@ class CodeRepository:
         default_retry_policy: "RetryPolicy | str | None" = None,
         run_queue: "RunQueueConfig | None" = None,
         run_backend: "RunBackendConfig | None" = None,
-        pool_limits: dict[str, int] | None = None,
+        pool_limits: dict[str, int | ArmadaResource] | None = None,
     ) -> None:
         """Declare the contents of a code location.
 
@@ -200,7 +201,9 @@ class CodeRepository:
                 asset > job > this) — a policy or a ``retries`` registry name.
             run_queue: Run queue limits and dequeue cadence.
             run_backend: Local vs Kubernetes run launch configuration.
-            pool_limits: Initial concurrency-pool slot caps.
+            pool_limits: Per pool, either its slot cap (counted by rivers) or
+                an :class:`ArmadaResource` (counted by Armada; for steps on
+                the Armada executor).
         """
         ...
 

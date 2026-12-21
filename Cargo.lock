@@ -7065,8 +7065,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tower-service",
  "tracing",
  "url",
 ]
