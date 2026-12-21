@@ -9,6 +9,10 @@ set -euo pipefail
 
 CLUSTER_NAME="${RIVERS_K3D_CLUSTER:-rivers-test}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Architecture of every image built, pulled and imported. arm64 by default
+# (Apple Silicon, the arm64 CI runner); the Armada job runs on amd64, the
+# only architecture Armada publishes images for.
+ARCH="${RIVERS_K8S_ARCH:-arm64}"
 
 # Local OCI registry created alongside the cluster. Code-location images
 # get pushed here so the operator can resolve a real manifest digest from
@@ -39,11 +43,11 @@ for img in "${code_location_images[@]}"; do
 done
 
 # `k3d image import <image>` fails under Docker's containerd image store
-# (`ctr: content digest sha256:...: not found`); an arm64-only tarball imports.
+# (`ctr: content digest sha256:...: not found`); a single-architecture tarball imports.
 import_image() {
     local tar
     tar="$(mktemp -d)/image.tar"
-    docker save --platform linux/arm64 "$1" -o "$tar"
+    docker save --platform "linux/${ARCH}" "$1" -o "$tar"
     k3d image import "$tar" -c "${CLUSTER_NAME}"
     rm -rf "$(dirname "$tar")"
 }
@@ -60,11 +64,22 @@ echo "==> Importing external images"
 for img in rustfs/rustfs:latest amazon/aws-cli:latest surrealdb/surrealdb:v3 otel/opentelemetry-collector-contrib:0.140.0; do
     # Skip the Docker Hub round-trip when a correct-arch copy is already
     # local (CI restores these from cache; locally they persist across runs).
-    if [ "$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null)" != "arm64" ]; then
-        docker pull --platform linux/arm64 "$img"
+    if [ "$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null)" != "${ARCH}" ]; then
+        docker pull --platform "linux/${ARCH}" "$img"
     fi
     import_image "$img"
 done
+
+# Opt-in Armada (RIVERS_K8S_ARMADA=1), with this cluster as its worker
+# cluster. It starts before the deploy: the chart needs its address.
+if [ "${RIVERS_K8S_ARMADA:-}" = "1" ]; then
+    if [ "${ARCH}" != "amd64" ]; then
+        echo "!! RIVERS_K8S_ARMADA=1 needs RIVERS_K8S_ARCH=amd64: Armada publishes amd64 images only" >&2
+        exit 1
+    fi
+    RIVERS_K8S_ARMADA_URL="$("${SCRIPT_DIR}/armada/up.sh")"
+    export RIVERS_K8S_ARMADA_URL
+fi
 
 echo "==> helmfile sync (rivers-crds → rivers → rivers-dev)"
 cd "${SCRIPT_DIR}"

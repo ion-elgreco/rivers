@@ -1,0 +1,6 @@
+# Laid over Armada's own _local/compose/full.yaml: its services join the k3d
+# cluster's Docker network in place of the Kind network that file expects.
+networks:
+  kind:
+    external: true
+    name: ${RIVERS_K3D_NETWORK}

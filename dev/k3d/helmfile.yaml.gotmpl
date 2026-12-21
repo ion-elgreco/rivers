@@ -52,6 +52,15 @@ releases:
           endpoint: http://otel-collector.rivers.svc:4317
           headers:
             existingSecret: otel-headers
+{{- if eq (env "RIVERS_K8S_ARMADA") "1" }}
+        # Armada from dev/k3d/armada/up.sh, without TLS or authentication.
+        # This cluster is also its worker cluster, so step pods reach
+        # SurrealDB at its in-cluster address.
+        armada:
+          url: {{ requiredEnv "RIVERS_K8S_ARMADA_URL" | quote }}
+          tls: false
+          workerSurrealEndpoint: ws://surrealdb.rivers.svc:8000
+{{- end }}
 
   # Dev-cluster scaffolding: RustFS + OTLP collector + example CodeLocation CRs.
   - name: rivers-dev
@@ -64,6 +73,12 @@ releases:
           - name: {{ env "RIVERS_K8S_TEST_CODE_LOCATION" | default "k8s-test-pipeline" }}
             image: k3d-rivers-registry:5000/rivers-code-location
             module: k8s_test_pipeline.pipeline
+{{- if eq (env "RIVERS_K8S_ARMADA") "1" }}
+          # Steps of this one run as Armada jobs; same image, another module.
+          - name: armada-test-pipeline
+            image: k3d-rivers-registry:5000/rivers-code-location
+            module: k8s_test_pipeline.armada_pipeline
+{{- end }}
 {{- if ne (env "RIVERS_K8S_SKIP_DEMO") "1" }}
           - name: {{ env "RIVERS_K8S_DEMO_CODE_LOCATION" | default "demo" }}
             image: k3d-rivers-registry:5000/rivers-demo

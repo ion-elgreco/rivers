@@ -335,3 +335,140 @@ jobs:
           echo "=== runs ===";          kubectl -n rivers get runs -o wide
           echo "=== operator logs ==="; kubectl -n rivers logs deploy/rivers-operator --tail=200
           echo "=== recent events ==="; kubectl -n rivers get events --sort-by=.lastTimestamp | tail -60
+
+  armada-integration:
+    name: Armada integration (k3d)
+    # The Armada executor against a real Armada: its own compose stack runs
+    # next to the k3d cluster and uses it as the worker cluster (see
+    # dev/k3d/armada/up.sh). Armada publishes amd64 images only, so this is a
+    # separate job on an amd64 runner; RIVERS_K8S_ARCH switches the image flow
+    # that the arm64 job above uses unchanged. It runs the Armada tests only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    # This job drives docker/k3d/helm from the repo root — override the
+    # workflow-wide `working-directory: python` default.
+    defaults:
+      run:
+        working-directory: .
+    env:
+      # Lean deploy: the suite never touches the UI or the demo code-location,
+      # so skip building/importing/deploying them (drops the UI server binary,
+      # its image, the demo image, and their rollouts).
+      RIVERS_K8S_SKIP_UI: "1"
+      RIVERS_K8S_SKIP_DEMO: "1"
+      # Let `helmfile sync` actually wait for operator + storage readiness so
+      # the deploy is deterministic (local dev uses a tight fast-fail timeout).
+      RIVERS_HELMFILE_TIMEOUT: "300"
+      # A missing/broken cluster must fail the job, never skip to green.
+      RIVERS_K8S_REQUIRE_CLUSTER: "1"
+      RIVERS_K8S_ARCH: amd64
+      RIVERS_K8S_ARMADA: "1"
+      RIVERS_ARMADA_VERSION: "0.22.26"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # k3d + a full Rust target dir + several images are disk-hungry; drop
+      # large preinstalled toolchains we don't use to avoid a mid-run ENOSPC.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/powershell || true
+          df -h /
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-env
+        with:
+          # cargo-zigbuild + zig cross-linker for the linux-target operator/wheel build.
+          cross_compile: "true"
+          # The zigbuild/maturin target dirs share only the registry with the
+          # arm64 test job — keep a dedicated primer tarball, don't race it.
+          # The maturin pin below is part of the key: see "Install maturin".
+          cache-shared-key: "k8s-amd64-maturin-1.15.0"
+
+      # maturin's zig wrappers live in a directory named after the maturin
+      # executable's path, and cargo rebuilds every crate of the wheel when
+      # that path changes. `uvx` unpacks maturin to a new path each run; the
+      # justfile's `uvx maturin` reuses this install, whose path is fixed. A
+      # new version moves the wrappers too, so bump the cache key with it.
+      - name: Install maturin
+        run: uv tool install 'maturin[zig]==1.15.0' --with 'ziglang==0.16.0'
+
+      # k3d + helmfile + helm + kubectl at the exact versions mise.toml /
+      # mise.lock pin for local dev — one source of truth instead of
+      # hand-maintained download URLs (the action adds `--locked` when
+      # mise.lock exists and verifies its checksums, and caches the tools).
+      - name: Install cluster tooling via mise
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        env:
+          # Tool resolution hits the GitHub API — authenticate to dodge the
+          # shared-runner-IP rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          install_args: k3d helmfile helm kubectl
+
+      # The external images (RustFS, AWS CLI, SurrealDB) come from Docker Hub,
+      # whose unauthenticated per-IP rate limits are a flake source on shared
+      # runner IPs at every-PR cadence. Cache them as a tarball: on a hit the
+      # job never contacts Docker Hub (setup.sh only pulls images missing
+      # locally). The static key doubles as a version pin — bump the -v2
+      # suffix to pick up newer upstream tags.
+      - name: Restore external image cache
+        id: image-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/rivers-ext-images.tar
+          key: rivers-ext-images-amd64-armada-0.22.26-v1
+
+      - name: Load cached external images
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/rivers-ext-images.tar
+
+      # Create the venv up front: `just k8s-up`'s wheel build points maturin at
+      # $VIRTUAL_ENV for interpreter discovery, and the test run needs it too.
+      - name: Create test venv
+        run: just venv
+
+      - name: Build images, create cluster, deploy
+        run: just k8s-up
+
+      # Written on cache miss only; actions/cache's post step uploads it at
+      # job end (on success — a red cold run re-pulls next time, that's fine).
+      - name: Package external images for cache
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: |
+          docker save -o /tmp/rivers-ext-images.tar \
+            rustfs/rustfs:latest amazon/aws-cli:latest surrealdb/surrealdb:v3 \
+            otel/opentelemetry-collector-contrib:0.140.0 \
+            "gresearch/armada-bundle:${RIVERS_ARMADA_VERSION}" \
+            "gresearch/armada-lookout-bundle:${RIVERS_ARMADA_VERSION}" \
+            redis:7.4-alpine postgres:17-alpine apachepulsar/pulsar:4.1.0
+
+      - name: Wait for the stack to be ready
+        run: just k8s-wait
+
+      # The kubernetes suite never imports rivers itself, but the shared root
+      # conftest does — install the wheel we just built for the image so the
+      # host venv can import it (no separate `just develop` build needed).
+      - name: Install rivers wheel into the test venv
+        run: uv pip install --python .venv/bin/python dist/*.whl
+
+      - name: Run Armada integration tests
+        run: just k8s-test-armada
+
+      - name: Dump diagnostics on failure
+        if: failure()
+        run: |
+          set +e
+          echo "=== pods ===";          kubectl -n rivers get pods -o wide
+          echo "=== codelocations ==="; kubectl -n rivers get codelocations -o wide
+          echo "=== runs ===";          kubectl -n rivers get runs -o wide
+          echo "=== operator logs ==="; kubectl -n rivers logs deploy/rivers-operator --tail=200
+          echo "=== recent events ==="; kubectl -n rivers get events --sort-by=.lastTimestamp | tail -60
+          for c in server scheduler executor scheduleringester eventingester; do
+            echo "=== armada ${c} ==="; docker logs --tail 150 "${c}" 2>&1
+          done
