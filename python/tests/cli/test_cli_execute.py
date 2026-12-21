@@ -493,6 +493,58 @@ def test_execute_step_applies_the_records_config(resolved_tmp_path, monkeypatch)
     assert (resolved_tmp_path / "cfg_seen.txt").read_text() == "0.75 bronze"
 
 
+@pytest.mark.parametrize("status", ["Success", "Failure", "Canceled"])
+def test_execute_step_does_nothing_for_a_run_that_is_over(
+    resolved_tmp_path, monkeypatch, status
+):
+    """A step pod can start long after its run ended, when it waited in an
+    external scheduler's queue. It must not run the step then."""
+    (resolved_tmp_path / f"defs_over_{status}.py").write_text(CONFIG_REPO_MODULE)
+    store = _cloud_env(monkeypatch, resolved_tmp_path / f"storage_over_{status}")
+    monkeypatch.setenv("RIVERS_SURREAL_ENDPOINT", "ws://unused")
+    store._create_run(f"pod-over-{status}", "", status, 1, node_names=["cfg"])
+
+    result = runner.invoke(
+        app,
+        [
+            "execute-step",
+            f"defs_over_{status}",
+            "--step-key",
+            "cfg",
+            "--run-id",
+            f"pod-over-{status}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "not executed" in result.output
+    assert not (resolved_tmp_path / "cfg_seen.txt").exists()
+
+
+def test_execute_step_does_nothing_once_cancellation_is_requested(
+    resolved_tmp_path, monkeypatch
+):
+    (resolved_tmp_path / "defs_cancel_step.py").write_text(CONFIG_REPO_MODULE)
+    store = _cloud_env(monkeypatch, resolved_tmp_path / "storage_cancel_step")
+    monkeypatch.setenv("RIVERS_SURREAL_ENDPOINT", "ws://unused")
+    store._create_run("pod-cancel-step", "", "Started", 1, node_names=["cfg"])
+    store.request_cancellation("pod-cancel-step")
+
+    result = runner.invoke(
+        app,
+        [
+            "execute-step",
+            "defs_cancel_step",
+            "--step-key",
+            "cfg",
+            "--run-id",
+            "pod-cancel-step",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "not executed" in result.output
+    assert not (resolved_tmp_path / "cfg_seen.txt").exists()
+
+
 def test_execute_step_without_a_run_record_fails_loudly(resolved_tmp_path, monkeypatch):
     (resolved_tmp_path / "defs_cfg_missing.py").write_text(CONFIG_REPO_MODULE)
     _cloud_env(monkeypatch, resolved_tmp_path / "storage_cfg_missing")

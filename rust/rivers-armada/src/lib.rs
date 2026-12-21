@@ -12,6 +12,7 @@
 //!   means for a step attempt.
 
 pub mod auth;
+pub mod cancel;
 pub mod client;
 pub mod config;
 pub mod events;

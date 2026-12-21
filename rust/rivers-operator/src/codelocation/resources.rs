@@ -113,6 +113,9 @@ pub fn build_deployment(
     );
     env.extend(graft.env);
     env.extend(rivers_k8s::env::build_config_file_env(config_file_cfg));
+    env.extend(rivers_armada::config::connection_pod_env(&|name| {
+        std::env::var(name).ok()
+    }));
     let env = rivers_k8s::env::merge_env(env, spec.env.iter().cloned());
 
     Deployment {

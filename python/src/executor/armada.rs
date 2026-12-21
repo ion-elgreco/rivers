@@ -37,8 +37,6 @@ use super::step_ladder::{
 
 /// Text of the chart's `rivers.toml`, for a pod that cannot mount the file.
 const ENV_CONFIG_INLINE: &str = "RIVERS_CONFIG_INLINE";
-/// Address of the rivers UI as users reach it, for links back from Armada.
-const ENV_PUBLIC_URL: &str = "RIVERS_PUBLIC_URL";
 
 /// How long a job Armada reports as succeeded may take to show its
 /// `StepSuccess` in storage before the attempt counts as lost.
@@ -157,10 +155,8 @@ fn worker_storage_config(armada: &ArmadaConfig) -> anyhow::Result<StoragePodConf
 }
 
 /// The run's page in the rivers UI, when the installation says where the UI is.
-fn run_url(run_id: &str) -> Option<String> {
-    let base = std::env::var(ENV_PUBLIC_URL)
-        .ok()
-        .filter(|v| !v.is_empty())?;
+fn run_url(armada: &ArmadaConfig, run_id: &str) -> Option<String> {
+    let base = armada.rivers_url.as_deref()?;
     Some(format!(
         "{}/locations/{}/{}/runs/{run_id}",
         base.trim_end_matches('/'),
@@ -239,12 +235,12 @@ impl ArmadaBackend {
                 extra_env,
             };
             Ok(ArmadaAttempts {
+                external_job_uri: run_url(&armada.config, run_id),
                 armada,
                 queue: self.queue.clone(),
                 priority: armada_priority(self.priority_base, rivers_priority),
                 priority_class: self.priority_class.clone(),
                 retries: self.retries,
-                external_job_uri: run_url(run_id),
                 storage: None,
                 router: Arc::new(Router::default()),
                 config,

@@ -45,3 +45,26 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Values.executor.serviceAccountName }}
     namespace: {{ include "rivers.namespace" . }}
+{{- if and .Values.armada.url (eq (.Values.armada.auth.type | default "none") "kubernetes") }}
+---
+# Armada checks a presented service account token by calling this cluster's
+# TokenReview API with that same token, so the accounts that talk to Armada
+# must be allowed to create token reviews.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rivers-armada-auth-{{ include "rivers.namespace" . }}
+  labels:
+    {{- include "rivers.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.executor.serviceAccountName }}
+    namespace: {{ include "rivers.namespace" . }}
+  - kind: ServiceAccount
+    name: rivers-operator
+    namespace: {{ include "rivers.namespace" . }}
+{{- end }}

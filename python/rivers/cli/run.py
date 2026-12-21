@@ -171,6 +171,9 @@ def execute(
         raise typer.Exit(1)
 
 
+_FINISHED_RUN_STATUSES = frozenset({"Success", "Failure", "Canceled"})
+
+
 @app.command(name="execute-step")
 def execute_step(
     ctx: typer.Context,
@@ -237,6 +240,13 @@ def execute_step(
 
     name = ", ".join(step_key)
     label = f"{name}[{mapping_key}]" if mapping_key else name
+    # A step pod can start long after it was asked for: it may have waited in
+    # an external scheduler's queue while its run was cancelled or failed.
+    if record.status in _FINISHED_RUN_STATUSES or storage.is_cancelled(run_id):
+        typer.echo(
+            f"Step {label} not executed: run {run_id} is already over ({record.status})"
+        )
+        return
     try:
         _ = repo_obj.materialize(
             selection=list(step_key),

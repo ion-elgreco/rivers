@@ -3,6 +3,7 @@
 //! operator, code location pods and run pods; step pods never get them.
 
 use anyhow::{Context, bail};
+use k8s_openapi::api::core::v1::{EnvVar, EnvVarSource, SecretKeySelector};
 
 pub const ENV_URL: &str = "RIVERS_ARMADA_URL";
 pub const ENV_TLS: &str = "RIVERS_ARMADA_TLS";
@@ -11,7 +12,15 @@ pub const ENV_LOOKOUT_URL: &str = "RIVERS_ARMADA_LOOKOUT_URL";
 /// SurrealDB address as seen from worker clusters; replaces the home
 /// cluster's address on step pods.
 pub const ENV_WORKER_SURREAL_ENDPOINT: &str = "RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT";
+/// Address of the rivers UI as users reach it, for links from a job in
+/// Armada's UI back to its run.
+pub const ENV_RIVERS_URL: &str = "RIVERS_ARMADA_RIVERS_URL";
 pub const ENV_AUTH_TYPE: &str = "RIVERS_ARMADA_AUTH_TYPE";
+/// The Secret, and the key in it, that hold the one secret of the auth type
+/// (the password, the token or the client secret). With these set, pods get
+/// the secret by reference instead of as a value in their spec.
+pub const ENV_AUTH_SECRET_NAME: &str = "RIVERS_ARMADA_AUTH_SECRET_NAME";
+pub const ENV_AUTH_SECRET_KEY: &str = "RIVERS_ARMADA_AUTH_SECRET_KEY";
 pub const ENV_USERNAME: &str = "RIVERS_ARMADA_USERNAME";
 pub const ENV_PASSWORD: &str = "RIVERS_ARMADA_PASSWORD";
 pub const ENV_TOKEN: &str = "RIVERS_ARMADA_TOKEN";
@@ -22,13 +31,16 @@ pub const ENV_OIDC_SCOPES: &str = "RIVERS_ARMADA_OIDC_SCOPES";
 
 /// Every variable of the connection, so a pod builder can copy them from one
 /// pod to the next or leave them all out.
-pub const CONNECTION_ENV: [&str; 13] = [
+pub const CONNECTION_ENV: [&str; 16] = [
     ENV_URL,
     ENV_TLS,
     ENV_CA_FILE,
     ENV_LOOKOUT_URL,
     ENV_WORKER_SURREAL_ENDPOINT,
+    ENV_RIVERS_URL,
     ENV_AUTH_TYPE,
+    ENV_AUTH_SECRET_NAME,
+    ENV_AUTH_SECRET_KEY,
     ENV_USERNAME,
     ENV_PASSWORD,
     ENV_TOKEN,
@@ -37,6 +49,49 @@ pub const CONNECTION_ENV: [&str; 13] = [
     ENV_OIDC_CLIENT_SECRET,
     ENV_OIDC_SCOPES,
 ];
+
+/// The variables that carry a secret, one per auth type.
+const SECRET_ENV: [&str; 3] = [ENV_PASSWORD, ENV_TOKEN, ENV_OIDC_CLIENT_SECRET];
+
+/// The connection as env for a pod this process creates (a code location pod
+/// or a run pod), from this process's own environment. Empty when the
+/// installation has no Armada.
+///
+/// The secret of the auth type goes by `secretKeyRef` when the installation
+/// names its Secret, so it never lands in a pod spec; the two coordinates
+/// travel along.
+pub fn connection_pod_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<EnvVar> {
+    let get = |name: &str| get(name).filter(|v| !v.is_empty());
+    if get(ENV_URL).is_none() {
+        return Vec::new();
+    }
+    let secret_ref = get(ENV_AUTH_SECRET_NAME).zip(get(ENV_AUTH_SECRET_KEY));
+    CONNECTION_ENV
+        .iter()
+        .filter_map(|&name| {
+            let value = get(name)?;
+            Some(match &secret_ref {
+                Some((secret, key)) if SECRET_ENV.contains(&name) => EnvVar {
+                    name: name.to_string(),
+                    value_from: Some(EnvVarSource {
+                        secret_key_ref: Some(SecretKeySelector {
+                            name: secret.clone(),
+                            key: key.clone(),
+                            optional: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                _ => EnvVar {
+                    name: name.to_string(),
+                    value: Some(value),
+                    ..Default::default()
+                },
+            })
+        })
+        .collect()
+}
 
 /// Where Kubernetes mounts a pod's service account token and cluster CA.
 const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -90,6 +145,8 @@ pub struct ArmadaConfig {
     /// Base address of Armada's UI, for links to a job.
     pub lookout_url: Option<String>,
     pub worker_surreal_endpoint: Option<String>,
+    /// Base address of the rivers UI, for links from Armada to a run.
+    pub rivers_url: Option<String>,
     pub auth: Auth,
 }
 
@@ -147,6 +204,7 @@ impl ArmadaConfig {
             ca_file: get(ENV_CA_FILE),
             lookout_url: get(ENV_LOOKOUT_URL),
             worker_surreal_endpoint: get(ENV_WORKER_SURREAL_ENDPOINT),
+            rivers_url: get(ENV_RIVERS_URL),
             auth,
         }))
     }
@@ -226,6 +284,67 @@ mod tests {
         assert!(err.to_string().contains(ENV_OIDC_TOKEN_URL), "{err}");
         let err = config(&[(ENV_URL, "a:1"), (ENV_AUTH_TYPE, "kerberos")]).unwrap_err();
         assert!(err.to_string().contains("kerberos"), "{err}");
+    }
+
+    fn pod_env(vars: &[(&str, &str)]) -> Vec<EnvVar> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        connection_pod_env(&|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn pods_get_no_connection_without_an_armada() {
+        assert!(pod_env(&[(ENV_AUTH_TYPE, "bearer"), (ENV_TOKEN, "t")]).is_empty());
+    }
+
+    #[test]
+    fn pods_get_the_secret_by_reference_when_its_secret_is_named() {
+        let env = pod_env(&[
+            (ENV_URL, "a:1"),
+            (ENV_AUTH_TYPE, "bearer"),
+            (ENV_TOKEN, "t0ken"),
+            (ENV_AUTH_SECRET_NAME, "armada-auth"),
+            (ENV_AUTH_SECRET_KEY, "token"),
+        ]);
+        let token = env.iter().find(|e| e.name == ENV_TOKEN).unwrap();
+        assert_eq!(token.value, None);
+        let selector = token
+            .value_from
+            .as_ref()
+            .and_then(|s| s.secret_key_ref.as_ref())
+            .unwrap();
+        assert_eq!(
+            (selector.name.as_str(), selector.key.as_str()),
+            ("armada-auth", "token")
+        );
+        assert!(
+            !format!("{env:?}").contains("t0ken"),
+            "the token stays out of the pod spec"
+        );
+        let names: Vec<&str> = env.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                ENV_URL,
+                ENV_AUTH_TYPE,
+                ENV_AUTH_SECRET_NAME,
+                ENV_AUTH_SECRET_KEY,
+                ENV_TOKEN
+            ]
+        );
+    }
+
+    #[test]
+    fn pods_get_a_secret_as_a_value_only_without_a_named_secret() {
+        let env = pod_env(&[
+            (ENV_URL, "a:1"),
+            (ENV_AUTH_TYPE, "bearer"),
+            (ENV_TOKEN, "t0ken"),
+        ]);
+        let token = env.iter().find(|e| e.name == ENV_TOKEN).unwrap();
+        assert_eq!(token.value.as_deref(), Some("t0ken"));
     }
 
     #[test]

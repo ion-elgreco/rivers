@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 rivers-k8s = { path = "../rivers-k8s" }
+rivers-armada = { path = "../rivers-armada" }
 rivers-core = { path = "../rivers-core" }
 rivers-api = { path = "../rivers-api" }
 # Direct kube subcrate deps — needs all four layers (controller runtime,

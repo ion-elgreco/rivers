@@ -161,6 +161,9 @@ pub fn build_executor_pod(
                     env.extend(graft.env);
                     env.extend(rivers_k8s::env::build_otel_pod_env(otel_pod_cfg));
                     env.extend(rivers_k8s::env::build_config_file_env(config_file_cfg));
+                    env.extend(rivers_armada::config::connection_pod_env(&|name| {
+                        std::env::var(name).ok()
+                    }));
                     rivers_k8s::env::merge_env(env, cl_spec.env.iter().cloned())
                 }),
                 ..Default::default()

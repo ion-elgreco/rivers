@@ -7158,6 +7158,7 @@ dependencies = [
  "reqwest 0.13.5",
  "ring",
  "rivers-api",
+ "rivers-armada",
  "rivers-core",
  "rivers-k8s",
  "russh",
