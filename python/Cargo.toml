@@ -71,7 +71,7 @@ mimalloc = { version = "0.1", features = ["local_dynamic_tls"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
 [build-dependencies]
 pyo3-build-config = "0.30.1"
