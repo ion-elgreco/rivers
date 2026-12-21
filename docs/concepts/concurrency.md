@@ -82,6 +82,16 @@ default_executor=rs.Executor.kubernetes(
 )
 ```
 
+### `Executor.armada(queue, ...)`
+
+No step cap. Every runnable step is submitted at once and waits in Armada's queue, where Armada's fair share and the queue's limits decide what starts. A waiting step holds no node.
+
+Armada orders the jobs of a queue by a number where **lower runs first**; rivers' `rivers/priority` run tag is the other way round. The executor converts: a run's jobs get `max(0, priority_base - rivers/priority)`, with `priority_base` 1000 by default. A run tagged above `priority_base` gets 0, Armada's first, and logs a warning because it can no longer be ordered above a run at the base.
+
+```python
+default_executor=rs.Executor.armada("team-data", worker_image="pipelines:1.0")
+```
+
 ### `Executor.in_process()`
 
 No knobs — steps run serially in the calling process. Per-run step parallelism is effectively 1.
@@ -107,6 +117,27 @@ repo = rs.CodeRepository(
 
 Steps wait until the pool has space, then claim their slots, run, and release them once the step's output is written and its events are recorded. The step's [hooks](../api-reference/hooks.md#behavior) run before that release, so a hook must not start a run that needs the same pool or asset; use a sensor, schedule, or job instead. If a step crashes, its slots are released by the lease GC after `lease_duration` so a dead pod can't permanently hold capacity. Multiple pools per asset are supported (pass a list to `pool=`); the step waits for *all* its pools to have space before running.
 
+### Pools on Armada
+
+A step pod on Armada never claims a slot itself: it would occupy a node while it waits. The pool is counted in one of two places instead.
+
+**By Armada.** Map the pool to an Armada [floating resource](https://armadaproject.io/floating_resources):
+
+```python
+repo = rs.CodeRepository(
+    assets=[heavy_query, ...],
+    default_executor=rs.Executor.armada("team-data"),
+    pool_limits={
+        "db": 4,                                             # counted by rivers
+        "warehouse": rs.ArmadaResource("rivers-warehouse"),  # counted by Armada
+    },
+)
+```
+
+A step that claims `warehouse` with `pool_slots=2` requests two units of `rivers-warehouse`, next to its CPU and memory, and Armada keeps the job queued until they are free. The limit is Armada's scheduler configuration: rivers neither knows nor enforces it, and the pool has no slots in `rivers pools`. A floating resource is shared by every code location that maps a pool to it. Steps that claim such a pool must run on the Armada executor; anything else is a `ConfigurationError` at `resolve()`, or at launch when a launch document switches the executor.
+
+**By rivers.** A pool with a slot limit, and the implicit pool of an asset with [exclusive actions](actions.md), is claimed by the run pod before it submits the job and released when the job ends. Existing repositories keep working, but the slot is held for as long as the job waits in Armada's queue, which can starve steps that could have used it. `resolve()` logs a warning for each such pool.
+
 Pools also expose a CLI (`rivers pools list/info/set`) and are inspectable through the storage backend (`storage.get_all_pool_infos()`, `storage.get_pool_slot_holders(...)`).
 
 ## Picking between them
@@ -118,7 +149,7 @@ The four layers are not alternatives — most non-trivial deployments use severa
 - **Executor step parallelism** for shaping a single run's footprint: keep one wide DAG level from launching 200 step pods at once, or from spawning more loky workers than your machine can handle.
 - **Pools** for shared external resources: cap parallelism on a database, an external API, or anything else where the constraint is per-resource rather than per-run.
 
-When in doubt: if the constraint is *"how many things hit X at once?"* and X is a downstream system shared across runs, use a pool. If the constraint is *"how wide can one run get?"*, use the executor's `max_workers` / `max_concurrent_steps`. If the constraint is *"how many runs of any kind?"* or *"how many runs of this kind?"*, use the queue or a tag limit.
+When in doubt: if the constraint is *"how many things hit X at once?"* and X is a downstream system shared across runs, use a pool. If the constraint is *"how wide can one run get?"*, use the executor's `max_workers` / `max_concurrent_steps` (on Armada, the queue's limits). If the constraint is *"how many runs of any kind?"* or *"how many runs of this kind?"*, use the queue or a tag limit.
 
 ## Where to go next
 

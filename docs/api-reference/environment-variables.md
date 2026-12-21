@@ -60,6 +60,32 @@ Stamped by the executor onto every step pod (read them from asset/task code).
 | `RIVERS_STEP_ATTEMPT` | `1` | 1-indexed attempt number of this step pod — increments on each [retry](retries.md). |
 | `RIVERS_STEP_RETRY_POLICY` | unset | The step's retry policy as JSON, unset when it has none. With the attempt number it tells the pod whether a failure will be retried, so failure hooks fire only on the last attempt. |
 
+The Armada executor also sets these on its step pods:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RIVERS_STEP_POOLS` | unset | `orchestrator` when the pod's pools are already counted, by the run pod or by Armada. The pod then claims none. |
+| `RIVERS_STEP_FAILURE_HOOKS` | unset | `orchestrator` when the run pod fires the step's failure hooks (`retries="armada"`). The pod then fires none. |
+| `RIVERS_CONFIG_INLINE` | unset | Text of a `rivers.toml`, used in place of a discovered `rivers.toml`: a pod in a worker cluster cannot mount the home chart's ConfigMap. `RIVERS_CONFIG` and `--config` win over it. |
+
+## Armada
+
+Set by the [Helm chart's `armada` block](../installation/armada.md#connect-the-home-cluster-to-armada) on the operator, which forwards them to code location and run pods. Step pods never get them.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RIVERS_ARMADA_URL` | unset | `host:port` of the Armada server's gRPC API. Unset means no Armada. |
+| `RIVERS_ARMADA_TLS` | `true` | Use TLS. |
+| `RIVERS_ARMADA_CA_FILE` | system roots | PEM bundle that signs the server's certificate. The chart does not mount one. |
+| `RIVERS_ARMADA_LOOKOUT_URL` | unset | Base address of Armada's UI, for links to a job. |
+| `RIVERS_ARMADA_RIVERS_URL` | unset | Base address of the rivers UI, for links from a job to its run. |
+| `RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT` | unset | SurrealDB address as worker clusters reach it. Required with SurrealDB server storage. |
+| `RIVERS_ARMADA_AUTH_TYPE` | `none` | `none`, `kubernetes`, `oidc`, `bearer` or `basic`. |
+| `RIVERS_ARMADA_AUTH_SECRET_NAME`, `RIVERS_ARMADA_AUTH_SECRET_KEY` | unset | The Secret and key of the type's secret, so that the operator can hand pods a reference instead of the value. |
+| `RIVERS_ARMADA_USERNAME`, `RIVERS_ARMADA_PASSWORD` | unset | For `basic`. |
+| `RIVERS_ARMADA_TOKEN` | unset | For `bearer`. |
+| `RIVERS_ARMADA_OIDC_TOKEN_URL`, `RIVERS_ARMADA_OIDC_CLIENT_ID`, `RIVERS_ARMADA_OIDC_CLIENT_SECRET`, `RIVERS_ARMADA_OIDC_SCOPES` | unset | For `oidc`; scopes are space-separated. |
+
 ## Standalone UI binary
 
 Read by `rivers-ui` (the standalone UI server, distinct from the in-process UI started by `rivers dev`). Both flag and env-var forms are accepted.

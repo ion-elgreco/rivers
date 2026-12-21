@@ -4,7 +4,7 @@
 
 Base class for execution strategies. Construct via the static factories and pass to `Job(executor=...)` or `CodeRepository(default_executor=...)`.
 
-The variants — `Executor.InProcess`, `Executor.Parallel`, `Executor.Kubernetes` — are exposed as nested classes for `isinstance` checks.
+The variants — `Executor.InProcess`, `Executor.Parallel`, `Executor.Kubernetes`, `Executor.Armada` — are exposed as nested classes for `isinstance` checks.
 
 !!! note "Action runs ignore the executor"
     The steps of an [action](../concepts/actions.md#where-actions-run) run always execute in the run's own process (the run pod on Kubernetes), one at a time, whatever executor is set.
@@ -59,9 +59,43 @@ executor = rs.Executor.kubernetes(
 | `worker_cpu` | `str` | `"500m"` | CPU request/limit for worker pods. |
 | `worker_memory` | `str` | `"512Mi"` | Memory request/limit for worker pods. |
 
+### `Executor.armada()`
+
+Submits each step attempt as an [Armada](https://armadaproject.io) job, which Armada schedules onto one of its worker clusters. The run pod stays in the home cluster. The Armada address and credentials are installation settings, not parameters: see [Installation → Armada](../installation/armada.md).
+
+```python
+executor = rs.Executor.armada(
+    "team-data",
+    worker_image="my-registry/pipelines:1.2.3",
+    namespace="rivers",
+    service_account="rivers-executor",
+    worker_cpu="500m",
+    worker_memory="512Mi",
+    priority_class="rivers-default",
+    priority_base=1000,
+    retries="hybrid",
+)
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `queue` | `str` | required | Armada queue every step job is submitted to. |
+| `worker_image` | `str \| None` | controlling-pod image | Container image for step pods. It must contain the code: [git-sourced CodeLocations](../installation/git-code-locations.md) are not supported. |
+| `namespace` | `str \| None` | current namespace | Namespace of step pods in the worker cluster. |
+| `service_account` | `str` | `"rivers-executor"` | Service account of step pods. It must exist in every worker cluster. |
+| `worker_cpu` | `str` | `"500m"` | CPU request/limit for step pods. [`compute=`](../concepts/compute.md) on an asset overrides it. |
+| `worker_memory` | `str` | `"512Mi"` | Memory request/limit for step pods. |
+| `priority_class` | `str \| None` | Armada's default | Armada priority class of step pods; decides what may preempt what. |
+| `priority_base` | `int` | `1000` | Armada job priority of a run whose `rivers/priority` tag is 0. See [priority](../concepts/concurrency.md#executorarmadaqueue). |
+| `retries` | `str` | `"hybrid"` | Who retries a failed step: `"hybrid"`, `"rivers"` or `"armada"`. See [Retries on Armada](../concepts/retries.md#retries-on-armada). |
+
+There is no `max_concurrent_steps`: a submitted job waits in Armada's queue, not as a pending pod, and the queue's own limits apply.
+
+A step pod must be self-contained. Rivers refuses to submit a step whose pod would need a volume, and Armada rejects pod specs above its size limit (65,535 bytes by default).
+
 ## Per-run executor
 
-A launch can pick the executor for one run through the [launch document](../concepts/configuration.md#the-launch-document): `"execution": {"executor": "in_process"}`, or `"parallel"` with `max_workers` and `max_async_concurrent`. It replaces the repository's default or the job's own executor for that run; a count set without `"executor": "parallel"` is refused. An asset's `rivers/executor` metadata still wins for its step, and a Kubernetes step pod runs its one step in-process whatever the document says. A run launched this way on a Kubernetes default executes its steps in the process that runs the run, not in step pods.
+A launch can pick the executor for one run through the [launch document](../concepts/configuration.md#the-launch-document): `"execution": {"executor": "in_process"}`, or `"parallel"` with `max_workers` and `max_async_concurrent`. It replaces the repository's default or the job's own executor for that run; a count set without `"executor": "parallel"` is refused. An asset's `rivers/executor` metadata still wins for its step, and a Kubernetes step pod runs its one step in-process whatever the document says. A run launched this way on a Kubernetes or Armada default executes its steps in the process that runs the run, not in step pods. On an Armada default the document is refused when a step of the run claims a [pool that Armada counts](../concepts/concurrency.md#pools-on-armada).
 
 ## Per-asset executor override
 
