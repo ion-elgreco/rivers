@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::EnvVar;
+use k8s_openapi::api::core::v1::{EnvVar, EnvVarSource, ResourceFieldSelector};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use pyo3::prelude::*;
 use rivers_armada::client::Armada;
@@ -42,6 +42,11 @@ use super::step_ladder::{
 
 /// Text of the chart's `rivers.toml`, for a pod that cannot mount the file.
 const ENV_CONFIG_INLINE: &str = "RIVERS_CONFIG_INLINE";
+
+/// The step container's memory limit in bytes, filled in by the node
+/// (downward API). Set when Armada owns the retries: its retry policy can
+/// grow the memory of a job without the pod spec changing.
+pub(crate) const ENV_STEP_MEMORY_LIMIT: &str = "RIVERS_STEP_MEMORY_LIMIT_BYTES";
 
 /// How long a job Armada reports as succeeded may take to show its
 /// `StepSuccess` in storage before the attempt counts as lost.
@@ -329,6 +334,21 @@ impl ArmadaAttempts {
             &overrides,
         );
         pod.priority_class_name = self.priority_class.clone();
+        if self.retries == RetryMode::Armada
+            && let Some(container) = pod.containers.first_mut()
+        {
+            container.env.get_or_insert_with(Vec::new).push(EnvVar {
+                name: ENV_STEP_MEMORY_LIMIT.to_string(),
+                value_from: Some(EnvVarSource {
+                    resource_field_ref: Some(ResourceFieldSelector {
+                        resource: "limits.memory".to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
         // A pool that Armada counts is a resource the job requests: Armada
         // keeps the job queued until that many units are free.
         if let Some(container) = pod.containers.first_mut() {

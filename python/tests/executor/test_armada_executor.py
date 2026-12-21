@@ -297,3 +297,52 @@ def test_a_step_pod_leaves_pools_alone_when_its_run_pod_counts_them(
         "success": True,
         "claimed": claims,
     }
+
+
+def test_pools_commands_say_which_pools_armada_manages(tmp_path):
+    """A pool that Armada counts has no slots in rivers. The CLI still lists
+    it, says who manages it, and refuses to give it a rivers limit."""
+    from typer.testing import CliRunner
+
+    from rivers._core.storage import Storage
+    from rivers.cli import app
+
+    path = str(tmp_path / "storage")
+    storage = Storage.embedded(path)
+    repo = rs.CodeRepository(
+        assets=list(_pooled_assets()),
+        default_executor=rs.Executor.armada("team-data", worker_image="img:1"),
+        pool_limits=_POOL_LIMITS,
+    )
+    repo.resolve(storage=storage)
+    assert storage.get_armada_pools() == {"warehouse": "rivers-warehouse"}
+    del repo, storage
+
+    runner = CliRunner()
+    listed = runner.invoke(app, ["pools", "list", "--storage-path", path])
+    assert listed.exit_code == 0, listed.output
+    assert "db" in listed.output
+    assert (
+        "warehouse                managed by Armada (floating resource rivers-warehouse)"
+        in listed.output
+    )
+
+    info = runner.invoke(app, ["pools", "info", "warehouse", "--storage-path", path])
+    assert info.exit_code == 0, info.output
+    assert "Armada (floating resource rivers-warehouse)" in info.output
+
+    changed = runner.invoke(
+        app, ["pools", "set", "warehouse", "8", "--storage-path", path]
+    )
+    assert changed.exit_code == 1
+    assert "managed by Armada" in changed.output
+
+
+def test_a_repository_without_armada_pools_lists_none():
+    from rivers.testing import memory_storage
+
+    storage = memory_storage()
+    assert storage.get_armada_pools() == {}
+    repo = rs.CodeRepository(assets=list(_pooled_assets()), pool_limits={"db": 4})
+    repo.resolve(storage=storage)
+    assert storage.get_armada_pools() == {}

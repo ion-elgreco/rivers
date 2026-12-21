@@ -46,21 +46,28 @@ fn emit_step_event(
 /// What a `StepStart` says about where the step runs: inside an Armada job,
 /// which try of the job this is (Armada's cluster agent sets the variable).
 fn step_start_metadata() -> Vec<(String, String)> {
-    static ARMADA_RUN_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    ARMADA_RUN_ID
+    use rivers_core::storage::queued_meta;
+    static METADATA: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    METADATA
         .get_or_init(|| {
-            std::env::var("ARMADA_JOB_RUN_ID")
-                .ok()
-                .filter(|id| !id.is_empty() && crate::executor::in_step_pod())
+            if !crate::executor::in_step_pod() {
+                return Vec::new();
+            }
+            [
+                (queued_meta::ARMADA_RUN_ID, "ARMADA_JOB_RUN_ID"),
+                (
+                    queued_meta::MEMORY_LIMIT_BYTES,
+                    crate::executor::armada::ENV_STEP_MEMORY_LIMIT,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, var)| {
+                let value = std::env::var(var).ok().filter(|v| !v.is_empty())?;
+                Some((key.to_string(), value))
+            })
+            .collect()
         })
-        .iter()
-        .map(|id| {
-            (
-                rivers_core::storage::queued_meta::ARMADA_RUN_ID.to_string(),
-                id.clone(),
-            )
-        })
-        .collect()
+        .clone()
 }
 
 pub(crate) fn emit_step_start(writer: &EventWriter, run_id: &str, step_name: &str, ts: i64) {

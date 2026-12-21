@@ -494,7 +494,21 @@ impl PyCodeRepository {
                     }))
                     .await
                     .into_iter()
-                    .collect::<anyhow::Result<Vec<()>>>()
+                    .collect::<anyhow::Result<Vec<()>>>()?;
+                    // The orchestrator's view; a step pod resolves the same
+                    // repository and need not write it again.
+                    if !crate::executor::in_step_pod() {
+                        storage_handle
+                            .backend()
+                            .kv_set(
+                                &crate::executor::armada_pools::kv_key(
+                                    storage_handle.code_location_id(),
+                                ),
+                                &serde_json::to_vec(&self.armada_pools)?,
+                            )
+                            .await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
                 })
                 .map(|_| ())
                 .map_err(|e| {

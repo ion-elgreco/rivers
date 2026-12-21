@@ -3,11 +3,16 @@
 //! operator, code location pods and run pods; step pods never get them.
 
 use anyhow::{Context, bail};
-use k8s_openapi::api::core::v1::{EnvVar, EnvVarSource, SecretKeySelector};
+use k8s_openapi::api::core::v1::{
+    EnvVar, EnvVarSource, SecretKeySelector, SecretVolumeSource, Volume, VolumeMount,
+};
 
 pub const ENV_URL: &str = "RIVERS_ARMADA_URL";
 pub const ENV_TLS: &str = "RIVERS_ARMADA_TLS";
 pub const ENV_CA_FILE: &str = "RIVERS_ARMADA_CA_FILE";
+/// The Secret that holds the CA bundle [`ENV_CA_FILE`] points into. With it
+/// set, pods get the Secret mounted at that file's directory.
+pub const ENV_CA_SECRET_NAME: &str = "RIVERS_ARMADA_CA_SECRET_NAME";
 pub const ENV_LOOKOUT_URL: &str = "RIVERS_ARMADA_LOOKOUT_URL";
 /// SurrealDB address as seen from worker clusters; replaces the home
 /// cluster's address on step pods.
@@ -31,10 +36,11 @@ pub const ENV_OIDC_SCOPES: &str = "RIVERS_ARMADA_OIDC_SCOPES";
 
 /// Every variable of the connection, so a pod builder can copy them from one
 /// pod to the next or leave them all out.
-pub const CONNECTION_ENV: [&str; 16] = [
+pub const CONNECTION_ENV: [&str; 17] = [
     ENV_URL,
     ENV_TLS,
     ENV_CA_FILE,
+    ENV_CA_SECRET_NAME,
     ENV_LOOKOUT_URL,
     ENV_WORKER_SURREAL_ENDPOINT,
     ENV_RIVERS_URL,
@@ -91,6 +97,58 @@ pub fn connection_pod_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<EnvVar> {
             })
         })
         .collect()
+}
+
+const CA_VOLUME: &str = "rivers-armada-ca";
+
+/// The CA bundle's Secret as a volume and its mount, for a pod that gets
+/// [`connection_pod_env`]. `None` when the installation mounts no CA.
+pub fn ca_volume_and_mount(get: &dyn Fn(&str) -> Option<String>) -> Option<(Volume, VolumeMount)> {
+    let get = |name: &str| get(name).filter(|v| !v.is_empty());
+    get(ENV_URL)?;
+    let secret = get(ENV_CA_SECRET_NAME)?;
+    let file = get(ENV_CA_FILE)?;
+    let dir = std::path::Path::new(&file).parent()?.to_str()?.to_string();
+    Some((
+        Volume {
+            name: CA_VOLUME.to_string(),
+            secret: Some(SecretVolumeSource {
+                secret_name: Some(secret),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        VolumeMount {
+            name: CA_VOLUME.to_string(),
+            mount_path: dir,
+            read_only: Some(true),
+            ..Default::default()
+        },
+    ))
+}
+
+/// `volumes` plus the CA volume of this process's Armada connection.
+pub fn with_ca_volume(volumes: Option<Vec<Volume>>) -> Option<Vec<Volume>> {
+    match ca_volume_and_mount(&|name| std::env::var(name).ok()) {
+        Some((volume, _)) => {
+            let mut volumes = volumes.unwrap_or_default();
+            volumes.push(volume);
+            Some(volumes)
+        }
+        None => volumes,
+    }
+}
+
+/// `mounts` plus the mount of the CA volume.
+pub fn with_ca_mount(mounts: Option<Vec<VolumeMount>>) -> Option<Vec<VolumeMount>> {
+    match ca_volume_and_mount(&|name| std::env::var(name).ok()) {
+        Some((_, mount)) => {
+            let mut mounts = mounts.unwrap_or_default();
+            mounts.push(mount);
+            Some(mounts)
+        }
+        None => mounts,
+    }
 }
 
 /// Where Kubernetes mounts a pod's service account token and cluster CA.
@@ -292,6 +350,34 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         connection_pod_env(&|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn the_ca_secret_is_mounted_where_the_ca_file_points() {
+        let vars: HashMap<String, String> = [
+            (ENV_URL, "a:1"),
+            (ENV_CA_FILE, "/etc/rivers/armada-ca/ca.crt"),
+            (ENV_CA_SECRET_NAME, "armada-ca"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let (volume, mount) = ca_volume_and_mount(&|name| vars.get(name).cloned()).unwrap();
+        assert_eq!(
+            volume.secret.unwrap().secret_name.as_deref(),
+            Some("armada-ca")
+        );
+        assert_eq!(mount.name, volume.name);
+        assert_eq!(mount.mount_path, "/etc/rivers/armada-ca");
+        assert_eq!(mount.read_only, Some(true));
+
+        // A CA file with no Secret is the image's own file: nothing to mount.
+        let no_secret = |name: &str| {
+            (name != ENV_CA_SECRET_NAME)
+                .then(|| vars.get(name).cloned())
+                .flatten()
+        };
+        assert!(ca_volume_and_mount(&no_secret).is_none());
     }
 
     #[test]

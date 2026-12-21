@@ -15,7 +15,8 @@ def pools_list(storage_path: str = _STORAGE_PATH_OPT) -> None:
     """List all configured concurrency pools."""
     storage = Storage.embedded(storage_path)
     infos = storage.get_all_pool_infos()
-    if not infos:
+    armada_pools = storage.get_armada_pools()
+    if not infos and not armada_pools:
         typer.echo("No pools configured.")
         return
     typer.echo(f"{'POOL':<24} {'LIMIT':>6} {'CLAIMED':>8} {'PENDING':>8} {'LEASE':>10}")
@@ -25,6 +26,9 @@ def pools_list(storage_path: str = _STORAGE_PATH_OPT) -> None:
             f"{info.pool_key:<24} {info.slot_limit:>6} {info.claimed_count:>8} "
             f"{info.pending_count:>8} {info.lease_duration_secs:>10}"
         )
+    # Armada holds the limit and the counts of these; rivers knows neither.
+    for pool, resource in sorted(armada_pools.items()):
+        typer.echo(f"{pool:<24} managed by Armada (floating resource {resource})")
 
 
 @pools_app.command("info")
@@ -34,6 +38,12 @@ def pools_info(
 ) -> None:
     """Show detailed info for a concurrency pool, including active slot holders."""
     storage = Storage.embedded(storage_path)
+    resource = storage.get_armada_pools().get(pool)
+    if resource is not None:
+        typer.echo(f"Pool:           {pool}")
+        typer.echo(f"Managed by:     Armada (floating resource {resource})")
+        typer.echo("Rivers neither sets nor counts its limit; see Armada.")
+        return
     try:
         info = storage.get_pool_info(pool)
     except Exception as exc:
@@ -73,5 +83,13 @@ def pools_set(
 ) -> None:
     """Set (upsert) the slot limit for a concurrency pool."""
     storage = Storage.embedded(storage_path)
+    resource = storage.get_armada_pools().get(pool)
+    if resource is not None:
+        typer.echo(
+            f"Error: pool '{pool}' is managed by Armada (floating resource "
+            f"{resource}); its limit is set in Armada's scheduler configuration",
+            err=True,
+        )
+        raise typer.Exit(1)
     storage.set_pool_limit(pool, limit, lease_duration)
     typer.echo(f"Pool '{pool}' set to limit={limit}, lease_duration={lease_duration}")

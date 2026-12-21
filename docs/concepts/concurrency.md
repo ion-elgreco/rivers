@@ -134,9 +134,9 @@ repo = rs.CodeRepository(
 )
 ```
 
-A step that claims `warehouse` with `pool_slots=2` requests two units of `rivers-warehouse`, next to its CPU and memory, and Armada keeps the job queued until they are free. The limit is Armada's scheduler configuration: rivers neither knows nor enforces it, and the pool has no slots in `rivers pools`. A floating resource is shared by every code location that maps a pool to it. Steps that claim such a pool must run on the Armada executor; anything else is a `ConfigurationError` at `resolve()`, or at launch when a launch document switches the executor.
+A step that claims `warehouse` with `pool_slots=2` requests two units of `rivers-warehouse`, next to its CPU and memory, and Armada keeps the job queued until they are free. The limit is Armada's scheduler configuration: rivers neither knows nor enforces it. `rivers pools list` shows the pool as managed by Armada, with no counts, and `rivers pools set` refuses it. A floating resource is shared by every code location that maps a pool to it. Steps that claim such a pool must run on the Armada executor; anything else is a `ConfigurationError` at `resolve()`, or at launch when a launch document switches the executor.
 
-**By rivers.** A pool with a slot limit, and the implicit pool of an asset with [exclusive actions](actions.md), is claimed by the run pod before it submits the job and released when the job ends. Existing repositories keep working, but the slot is held for as long as the job waits in Armada's queue, which can starve steps that could have used it. `resolve()` logs a warning for each such pool.
+**By rivers.** A pool with a slot limit, and the implicit pool of an asset with [exclusive actions](actions.md), is claimed by the run pod before it submits the job and released when the job ends. Existing repositories keep working, but the slot is held for as long as the job waits in Armada's queue, which can starve steps that could have used it. `resolve()` logs a warning for each such pool, and the run page marks a queued step that holds slots.
 
 Pools also expose a CLI (`rivers pools list/info/set`) and are inspectable through the storage backend (`storage.get_all_pool_infos()`, `storage.get_pool_slot_holders(...)`).
 

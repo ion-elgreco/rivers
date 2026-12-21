@@ -92,6 +92,48 @@ tests:
             name: RIVERS_ARMADA_OIDC_SCOPES
             value: armada openid
 
+  - it: a CA Secret is mounted and pointed at, with its name for the operator to forward
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.ca.existingSecret: armada-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_CA_FILE
+            value: /etc/rivers/armada-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_CA_SECRET_NAME
+            value: armada-ca
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: rivers-armada-ca
+            mountPath: /etc/rivers/armada-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: rivers-armada-ca
+            secret:
+              secretName: armada-ca
+
+  - it: no CA volume without a CA Secret
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: rivers-armada-ca
+          any: true
+
   - it: a type with a secret needs its Secret
     template: templates/operator-deployment.yaml
     set:

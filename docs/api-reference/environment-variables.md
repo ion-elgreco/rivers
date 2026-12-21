@@ -66,6 +66,7 @@ The Armada executor also sets these on its step pods:
 |----------|---------|-------------|
 | `RIVERS_STEP_POOLS` | unset | `orchestrator` when the pod's pools are already counted, by the run pod or by Armada. The pod then claims none. |
 | `RIVERS_STEP_FAILURE_HOOKS` | unset | `orchestrator` when the run pod fires the step's failure hooks (`retries="armada"`). The pod then fires none. |
+| `RIVERS_STEP_MEMORY_LIMIT_BYTES` | unset | The container's memory limit as the node enforces it, set with `retries="armada"`. |
 | `RIVERS_CONFIG_INLINE` | unset | Text of a `rivers.toml`, used in place of a discovered `rivers.toml`: a pod in a worker cluster cannot mount the home chart's ConfigMap. `RIVERS_CONFIG` and `--config` win over it. |
 
 ## Armada
@@ -76,7 +77,8 @@ Set by the [Helm chart's `armada` block](../installation/armada.md#connect-the-h
 |----------|---------|-------------|
 | `RIVERS_ARMADA_URL` | unset | `host:port` of the Armada server's gRPC API. Unset means no Armada. |
 | `RIVERS_ARMADA_TLS` | `true` | Use TLS. |
-| `RIVERS_ARMADA_CA_FILE` | system roots | PEM bundle that signs the server's certificate. The chart does not mount one. |
+| `RIVERS_ARMADA_CA_FILE` | system roots | PEM bundle that signs the server's certificate. |
+| `RIVERS_ARMADA_CA_SECRET_NAME` | unset | Secret holding that bundle. With it set, the operator mounts the Secret at the file's directory in the pods it creates. |
 | `RIVERS_ARMADA_LOOKOUT_URL` | unset | Base address of Armada's UI, for links to a job. |
 | `RIVERS_ARMADA_RIVERS_URL` | unset | Base address of the rivers UI, for links from a job to its run. |
 | `RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT` | unset | SurrealDB address as worker clusters reach it. Required with SurrealDB server storage. |

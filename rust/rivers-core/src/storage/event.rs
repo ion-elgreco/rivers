@@ -54,6 +54,10 @@ pub mod queued_meta {
     /// the step. New for each try, so the distinct ids of a step count how
     /// often Armada ran it.
     pub const ARMADA_RUN_ID: &str = "rivers/armada_run_id";
+    /// On a `StepStart`: the memory limit of the container, in bytes, as the
+    /// node enforces it. Armada's retries can grow it without the pod spec
+    /// changing, so the spec does not say.
+    pub const MEMORY_LIMIT_BYTES: &str = "rivers/memory_limit_bytes";
 }
 
 impl EventType {

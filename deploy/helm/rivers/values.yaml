@@ -312,6 +312,12 @@ armada:
   # host:port of the Armada server's gRPC API, e.g. armada.example.com:443.
   url: ""
   tls: true
+  # CA that signs the Armada server's certificate, when it is not one of the
+  # system roots: a Secret in the rivers namespace with the PEM bundle. It is
+  # mounted into the operator, code location pods and run pods.
+  ca:
+    existingSecret: ""
+    secretKey: ca.crt
   # Base address of Armada's UI (Lookout); steps then link to their job there.
   lookoutUrl: ""
   # Base address of the rivers UI as users reach it; Armada jobs then link

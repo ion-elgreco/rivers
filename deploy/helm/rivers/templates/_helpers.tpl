@@ -290,6 +290,12 @@ that the operator can hand the pods the same reference.
   value: {{ $a.url | quote }}
 - name: RIVERS_ARMADA_TLS
   value: {{ $a.tls | quote }}
+{{- if $a.ca.existingSecret }}
+- name: RIVERS_ARMADA_CA_FILE
+  value: "/etc/rivers/armada-ca/{{ $a.ca.secretKey }}"
+- name: RIVERS_ARMADA_CA_SECRET_NAME
+  value: {{ $a.ca.existingSecret | quote }}
+{{- end }}
 {{- with $a.lookoutUrl }}
 - name: RIVERS_ARMADA_LOOKOUT_URL
   value: {{ . | quote }}

@@ -102,6 +102,31 @@ fn waits_in_external_queue(asset_events: &[StoredEvent]) -> bool {
     }
 }
 
+/// The pools whose slots the step holds while it waits in the external
+/// queue. Those slots do no work until the job starts, and other steps that
+/// could use them wait: worth showing.
+fn pools_held_while_queued(asset_events: &[StoredEvent]) -> Option<String> {
+    if !waits_in_external_queue(asset_events) {
+        return None;
+    }
+    let claimed = asset_events
+        .iter()
+        .filter(|e| matches!(e.event_type, EventType::StepSlotClaimed))
+        .max_by_key(|e| e.timestamp)?;
+    let released_since = asset_events.iter().any(|e| {
+        matches!(e.event_type, EventType::StepSlotReleased) && e.timestamp >= claimed.timestamp
+    });
+    if released_since {
+        return None;
+    }
+    claimed
+        .metadata
+        .iter()
+        .find(|(key, _)| key == "pools")
+        .map(|(_, pools)| pools.as_text())
+        .filter(|pools| !pools.is_empty())
+}
+
 /// Where the step's latest job is in the external scheduler's own UI.
 fn external_job_url(asset_events: &[StoredEvent]) -> Option<String> {
     asset_events
@@ -152,6 +177,7 @@ pub fn RunAssetDrawer(
     let has_start = start_ns.is_some();
     let (status_label, chip) = asset_chip_status(&asset_step_events);
     let armada_url = external_job_url(&asset_step_events);
+    let held_pools = pools_held_while_queued(&asset_step_events);
     let status_for_chip = chip.to_string();
     // For finished steps the duration is fixed; for running steps it ticks
     // each second by re-reading the global `now` clock.
@@ -324,6 +350,12 @@ pub fn RunAssetDrawer(
                         <div class="run-asset-drawer-kv-label">"STATUS"</div>
                         <div class="run-asset-drawer-kv-value">{status_label}</div>
                     </div>
+                    {held_pools.map(|pools| view! {
+                        <div class="run-asset-drawer-kv" title="These pool slots are held while the job waits in Armada's queue. Map the pool to an ArmadaResource to have Armada count it instead.">
+                            <div class="run-asset-drawer-kv-label">"HOLDING SLOTS"</div>
+                            <div class="run-asset-drawer-kv-value" style="color:var(--warning)">{pools}</div>
+                        </div>
+                    })}
                     {armada_url.map(|url| view! {
                         <div class="run-asset-drawer-kv">
                             <div class="run-asset-drawer-kv-label">"ARMADA"</div>
@@ -508,6 +540,42 @@ mod tests {
             at(EventType::StepQueued, 4),
         ];
         assert_eq!(asset_chip_status(&retried), ("Queued", "queued"));
+    }
+
+    #[test]
+    fn slots_held_while_queued_are_named_until_released_or_started() {
+        let claimed = |timestamp| StoredEvent {
+            metadata: vec![(
+                "pools".to_string(),
+                MetadataDisplay::Text("db,warehouse".to_string()),
+            )],
+            ..at(EventType::StepSlotClaimed, timestamp)
+        };
+        let queued = [claimed(1), at(EventType::StepQueued, 2)];
+        assert_eq!(
+            pools_held_while_queued(&queued).as_deref(),
+            Some("db,warehouse")
+        );
+
+        let started = [
+            claimed(1),
+            at(EventType::StepQueued, 2),
+            at(EventType::StepStart, 3),
+        ];
+        assert_eq!(pools_held_while_queued(&started), None);
+
+        let released = [
+            claimed(1),
+            at(EventType::StepQueued, 2),
+            at(EventType::StepSlotReleased, 3),
+        ];
+        assert_eq!(pools_held_while_queued(&released), None);
+
+        // Counted by Armada: queued, and nothing claimed in rivers.
+        assert_eq!(
+            pools_held_while_queued(&[at(EventType::StepQueued, 1)]),
+            None
+        );
     }
 
     #[test]

@@ -27,6 +27,12 @@ pub(crate) fn pools_counted_by_orchestrator() -> bool {
     })
 }
 
+/// Where a code location records which of its pools Armada counts (pool key
+/// to floating resource, as JSON), so that tools reading storage can say so.
+pub(crate) fn kv_key(code_location_id: &str) -> String {
+    format!("armada_pools:{code_location_id}")
+}
+
 /// A pool whose slots Armada counts, as the floating resource `name`.
 #[pyclass(
     name = "ArmadaResource",

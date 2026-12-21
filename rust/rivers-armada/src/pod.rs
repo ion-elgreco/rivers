@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{bail, ensure};
+use anyhow::ensure;
 use armada_client::k8s::io::api::core::v1 as armada;
 use armada_client::k8s::io::apimachinery::pkg::api::resource::Quantity as ArmadaQuantity;
 use k8s_openapi::api::core::v1 as k8s;
@@ -139,10 +139,17 @@ fn env_var(e: &k8s::EnvVar) -> anyhow::Result<armada::EnvVar> {
 }
 
 fn env_source(s: &k8s::EnvVarSource) -> anyhow::Result<armada::EnvVarSource> {
-    if s.resource_field_ref.is_some() {
-        bail!("a step pod on Armada cannot use resourceFieldRef in its environment");
-    }
     Ok(armada::EnvVarSource {
+        resource_field_ref: s
+            .resource_field_ref
+            .as_ref()
+            .map(|r| armada::ResourceFieldSelector {
+                container_name: r.container_name.clone(),
+                resource: Some(r.resource.clone()),
+                divisor: r.divisor.as_ref().map(|d| ArmadaQuantity {
+                    string: Some(d.0.clone()),
+                }),
+            }),
         secret_key_ref: s
             .secret_key_ref
             .as_ref()
@@ -174,6 +181,22 @@ fn env_source(s: &k8s::EnvVarSource) -> anyhow::Result<armada::EnvVarSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resource_field_reference_survives_the_conversion() {
+        let source = k8s::EnvVarSource {
+            resource_field_ref: Some(k8s::ResourceFieldSelector {
+                container_name: None,
+                resource: "limits.memory".to_string(),
+                divisor: None,
+            }),
+            ..Default::default()
+        };
+        let converted = env_source(&source).unwrap();
+        let reference = converted.resource_field_ref.unwrap();
+        assert_eq!(reference.resource.as_deref(), Some("limits.memory"));
+        assert_eq!(reference.divisor, None);
+    }
 
     #[test]
     fn avoided_nodes_become_a_required_anti_affinity() {

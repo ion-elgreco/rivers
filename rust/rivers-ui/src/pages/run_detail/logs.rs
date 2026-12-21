@@ -54,7 +54,12 @@ fn metadata_value(evt: &StoredEvent, key: &str) -> Option<String> {
 
 fn event_info(evt: &StoredEvent) -> String {
     match evt.event_type {
-        EventType::StepStart => "Step started".to_string(),
+        EventType::StepStart => match metadata_value(evt, "rivers/memory_limit_bytes")
+            .and_then(|bytes| bytes.parse::<u64>().ok())
+        {
+            Some(bytes) => format!("Step started (memory limit {} MiB)", bytes / (1024 * 1024)),
+            None => "Step started".to_string(),
+        },
         EventType::StepSuccess => "Step succeeded".to_string(),
         EventType::StepFailure => evt
             .metadata

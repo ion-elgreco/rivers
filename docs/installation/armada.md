@@ -35,6 +35,7 @@ The operator forwards the connection to the code location pods and run pods it c
 |---|---|---|
 | `armada.url` | `""` | `host:port` of the Armada server's gRPC API. Empty leaves Armada out. |
 | `armada.tls` | `true` | Use TLS, verified against the system roots. |
+| `armada.ca.existingSecret`, `.secretKey` | `""`, `ca.crt` | Secret with the PEM bundle that signs the Armada server's certificate, when that is not a system root. Mounted into the operator, code location pods and run pods. |
 | `armada.lookoutUrl` | `""` | Base address of Armada's UI. When set, each queued step carries a link to `<lookoutUrl>/jobs/<job id>`. |
 | `armada.riversUrl` | `""` | Base address of the rivers UI. When set, each Armada job carries a link to its run. |
 | `armada.workerSurrealEndpoint` | `""` | Address of SurrealDB as worker clusters reach it. Required with SurrealDB storage; see [Storage from a worker cluster](#storage-from-a-worker-cluster). |

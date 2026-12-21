@@ -142,6 +142,8 @@ In hybrid and rivers mode each rivers attempt is a new Armada job, so backoff an
 
 **Failure hooks** fire once, for the final failure, as everywhere. In `"armada"` mode a step pod cannot know whether Armada will run it again, so the run pod fires them, with no `context.config`.
 
+In `"armada"` mode each try Armada makes shows on the timeline as a `StepRetry`, and `RIVERS_STEP_ATTEMPT` in the pod counts Armada's tries. Armada's retry policy can grow a job's memory without the pod spec changing, so each `StepStart` records the limit the node really enforces (`rivers/memory_limit_bytes`).
+
 What `"armada"` mode cannot do, because Armada's retry engine cannot: back off between tries, escalate CPU, or cap memory growth.
 
 ## Executor behavior

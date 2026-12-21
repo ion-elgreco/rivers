@@ -81,14 +81,18 @@ pub fn build_executor_pod(
             restart_policy: Some("Never".to_string()),
             security_context: graft.security_context,
             init_containers: graft.init_containers,
-            volumes: config_file_cfg.with_volume(graft.volumes),
+            volumes: rivers_armada::config::with_ca_volume(
+                config_file_cfg.with_volume(graft.volumes),
+            ),
             containers: vec![Container {
                 name: "executor".to_string(),
                 image: Some(spec.image.clone()),
                 image_pull_policy: Some("IfNotPresent".to_string()),
                 command: Some(graft.command),
                 working_dir: graft.working_dir,
-                volume_mounts: config_file_cfg.with_mount(graft.volume_mounts),
+                volume_mounts: rivers_armada::config::with_ca_mount(
+                    config_file_cfg.with_mount(graft.volume_mounts),
+                ),
                 args: Some(build_execute_args(spec, run_id, resume, storage_pod_cfg)),
                 resources: Some(ResourceRequirements {
                     requests: Some(BTreeMap::from([
