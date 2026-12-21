@@ -1,0 +1,99 @@
+suite: rivers-armada-worker
+templates:
+  - templates/serviceaccount.yaml
+  - templates/storage-secret.yaml
+release:
+  name: rivers-worker
+  namespace: rivers
+tests:
+  - it: refuses to install without storage
+    template: templates/storage-secret.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: no storage configured
+
+  - it: creates the service account under the home cluster's name
+    template: templates/serviceaccount.yaml
+    set:
+      storage.surrealdb.existingSecret: rivers-surrealdb-auth
+    asserts:
+      - isKind:
+          of: ServiceAccount
+      - equal:
+          path: metadata.name
+          value: rivers-executor
+      - equal:
+          path: metadata.namespace
+          value: rivers
+
+  - it: leaves an existing service account alone
+    template: templates/serviceaccount.yaml
+    set:
+      serviceAccount.create: false
+      storage.surrealdb.existingSecret: rivers-surrealdb-auth
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: SurrealDB — the credentials Secret, with the home chart's name and keys
+    template: templates/storage-secret.yaml
+    set:
+      storage.surrealdb.username: rivers
+      storage.surrealdb.password: s3cret
+    asserts:
+      - equal:
+          path: metadata.name
+          value: rivers-surrealdb-auth
+      - equal:
+          path: stringData.username
+          value: rivers
+      - equal:
+          path: stringData.password
+          value: s3cret
+
+  - it: PostgreSQL — the storage URL as this cluster reaches it
+    template: templates/storage-secret.yaml
+    set:
+      storage.postgresql.secretName: rivers-postgresql
+      storage.postgresql.url: postgres://rivers:pw@db.worker.example.com:5432/rivers
+    asserts:
+      - equal:
+          path: metadata.name
+          value: rivers-postgresql
+      - equal:
+          path: stringData.url
+          value: postgres://rivers:pw@db.worker.example.com:5432/rivers
+
+  - it: an existing Secret — the chart creates none
+    template: templates/storage-secret.yaml
+    set:
+      storage.postgresql.existingSecret: rivers-postgresql
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses both backends at once
+    template: templates/storage-secret.yaml
+    set:
+      storage.postgresql.existingSecret: rivers-postgresql
+      storage.surrealdb.username: rivers
+      storage.surrealdb.password: s3cret
+    asserts:
+      - failedTemplate:
+          errorPattern: not both
+
+  - it: refuses half of the SurrealDB credentials
+    template: templates/storage-secret.yaml
+    set:
+      storage.surrealdb.username: rivers
+    asserts:
+      - failedTemplate:
+          errorPattern: needs both username and password
+
+  - it: refuses a PostgreSQL URL without the Secret's name
+    template: templates/storage-secret.yaml
+    set:
+      storage.postgresql.url: postgres://rivers:pw@db:5432/rivers
+    asserts:
+      - failedTemplate:
+          errorPattern: needs both secretName

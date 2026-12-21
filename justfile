@@ -149,7 +149,7 @@ test-rust: wasm-dev
 # Run Helm chart unit tests (requires `helm plugin install https://github.com/helm-unittest/helm-unittest`)
 test-helm:
     helm dependency update deploy/helm/rivers >/dev/null
-    helm unittest deploy/helm/rivers
+    helm unittest deploy/helm/rivers deploy/helm/rivers-armada-worker
 
 # Run rivers-ui browser component tests in headless `chrome` (default) or `firefox` — requires matching driver on PATH
 wasm-test browser="chrome":

@@ -1,0 +1,51 @@
+# Install this chart in every cluster that Armada schedules rivers step pods
+# onto. Armada copies nothing between clusters, and a step pod's spec names a
+# service account and a storage Secret that Kubernetes looks up in the cluster
+# where the pod is created. This chart creates those two, under the names the
+# home cluster uses. It creates nothing else: no operator, no CRDs, no roles.
+
+# Namespace of step pods. The same as `Executor.armada(namespace=...)`, which
+# defaults to the home cluster's rivers namespace.
+namespace: rivers
+
+serviceAccount:
+  create: true
+  # The same as the home chart's `executor.serviceAccountName`, or as
+  # `Executor.armada(service_account=...)`.
+  name: rivers-executor
+  annotations: {}
+  # Step pods call no Kubernetes API, so no role is bound. The token stays
+  # mounted because a repository that sets `RunBackendConfig.kubernetes(...)`
+  # builds a Kubernetes client when it resolves.
+
+# Storage, as step pods in this cluster reach it. Set exactly one of the two,
+# matching the home cluster's storage backend.
+storage:
+  # PostgreSQL: the storage URL. The Secret name and key must match the home
+  # chart's `postgresql.existingSecret` and `postgresql.secretKey`; the URL
+  # itself may differ per cluster (another host name for the same database).
+  postgresql:
+    # Use a Secret that already exists in this cluster (recommended): the
+    # chart then creates none.
+    existingSecret: ""
+    # Or have the chart create it.
+    secretName: ""
+    secretKey: url
+    url: ""
+
+  # SurrealDB: the username and password of the rivers user, identical to the
+  # home cluster's. The address is not here: it is the home chart's
+  # `armada.workerSurrealEndpoint`, which the run pod writes into each step
+  # pod. The Secret name and keys must match the home chart's
+  # `surrealdb.auth.existingSecret` (default `rivers-surrealdb-auth`) and
+  # `surrealdb.auth.secretKeys`.
+  surrealdb:
+    existingSecret: ""
+    secretName: rivers-surrealdb-auth
+    secretKeys:
+      username: username
+      password: password
+    # When the home chart generated the password, read it from the home
+    # cluster's `rivers-surrealdb-auth` Secret.
+    username: ""
+    password: ""
