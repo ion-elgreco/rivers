@@ -169,22 +169,7 @@ impl PostgresStorage {
     /// already and keeps its status.
     pub async fn cancel_run_if_active(&self, run_id: &str, end_time: i64) -> Result<bool> {
         let canceled = self
-            .retry(|| async {
-                let row = sqlx::query(concat!(
-                    "WITH changed AS (UPDATE runs SET status = 'Canceled', end_time = $2 \
-                         WHERE run_id = $1 AND status IN ('NotStarted', 'Queued', 'Started') \
-                         RETURNING run_id, status, launched_by, start_time, end_time), \
-                     waiting_steps AS (DELETE FROM pending_steps WHERE run_id = $1)",
-                    record_backfill_run_outcome!(),
-                    "SELECT status, start_time, end_time FROM changed"
-                ))
-                .bind(run_id)
-                .bind(end_time)
-                .fetch_optional(&self.pool)
-                .await
-                .context("failed to cancel run")?;
-                row.as_ref().map(stored_status).transpose()
-            })
+            .cancel_run_from(run_id, &["NotStarted", "Queued", "Started"], end_time)
             .await?;
         let was_active = canceled.is_some();
 
@@ -197,29 +182,46 @@ impl PostgresStorage {
         Ok(was_active)
     }
 
+    /// Mark the run `Canceled` while its status is one of `from`, drop its
+    /// waiting steps and record a backfill child's outcome, in one
+    /// statement. Returns the run's new status when this write matched.
+    async fn cancel_run_from(
+        &self,
+        run_id: &str,
+        from: &[&str],
+        end_time: i64,
+    ) -> Result<Option<StoredStatus>> {
+        self.retry(|| async {
+            let row = sqlx::query(concat!(
+                "WITH changed AS (UPDATE runs SET status = 'Canceled', end_time = $2 \
+                     WHERE run_id = $1 AND status = ANY($3) \
+                     RETURNING run_id, status, launched_by, start_time, end_time), \
+                 waiting_steps AS (DELETE FROM pending_steps WHERE run_id = $1)",
+                record_backfill_run_outcome!(),
+                "SELECT status, start_time, end_time FROM changed"
+            ))
+            .bind(run_id)
+            .bind(end_time)
+            .bind(from)
+            .fetch_optional(&self.pool)
+            .await
+            .context("failed to cancel run")?;
+            row.as_ref().map(stored_status).transpose()
+        })
+        .await
+    }
+
     /// Cancel the run while it waits in the queue or has not launched yet.
     /// `true` when the run is canceled afterwards, also by an earlier cancel.
     pub(in crate::storage::postgres_backend) async fn cancel_queued_run(
         &self,
         run_id: &str,
     ) -> Result<bool> {
-        let canceled: bool = self
-            .retry(|| async {
-                Ok(sqlx::query_scalar(concat!(
-                    "WITH changed AS (UPDATE runs SET status = 'Canceled', end_time = $2 \
-                         WHERE run_id = $1 AND status IN ('Queued', 'NotStarted') \
-                         RETURNING run_id, status, launched_by), \
-                     waiting_steps AS (DELETE FROM pending_steps WHERE run_id = $1)",
-                    record_backfill_run_outcome!(),
-                    "SELECT count(*) > 0 FROM changed"
-                ))
-                .bind(run_id)
-                .bind(now_nanos())
-                .fetch_one(&self.pool)
-                .await?)
-            })
-            .await?;
-        if canceled {
+        if self
+            .cancel_run_from(run_id, &["Queued", "NotStarted"], now_nanos())
+            .await?
+            .is_some()
+        {
             return Ok(true);
         }
         Ok(self

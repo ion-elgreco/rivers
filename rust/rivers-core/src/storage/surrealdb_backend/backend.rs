@@ -881,31 +881,10 @@ impl StorageBackend for SurrealStorage {
     }
 
     async fn cancel_queued_run(&self, run_id: &str) -> Result<bool> {
-        retry::with_retry(&self.retry_config, || async {
-            let now_ns = now_nanos();
-            let mut result = self
-                .db
-                .query(format!(
-                    "BEGIN TRANSACTION;\n\
-                     LET $final = (UPDATE runs SET status = $new_status, end_time = $now \
-                         WHERE run_id = $run_id AND status IN ['Queued', 'NotStarted'] \
-                         RETURN run_id, status, launched_by);\n\
-                     DELETE FROM pending_steps WHERE run_id = $run_id;\n\
-                     {RECORD_BACKFILL_RUN_OUTCOME}\n\
-                     COMMIT TRANSACTION;\n\
-                     SELECT count() AS total FROM runs \
-                         WHERE run_id = $run_id AND status = $new_status GROUP ALL;"
-                ))
-                .bind(("run_id", run_id.to_string()))
-                .bind(("new_status", RunStatus::Canceled))
-                .bind(("now", now_ns))
-                .await?
-                .check()?;
-            let last = result.num_statements() - 1;
-            let count: Option<u32> = result.take((last, "total"))?;
-            Ok(count.unwrap_or(0) > 0)
-        })
-        .await
+        let (_, stored) = self
+            .cancel_run_from(run_id, &["Queued", "NotStarted"], now_nanos())
+            .await?;
+        Ok(stored.is_some_and(|stored| stored.status == "Canceled"))
     }
 
     async fn delete_run(&self, run_id: &str) -> Result<bool> {

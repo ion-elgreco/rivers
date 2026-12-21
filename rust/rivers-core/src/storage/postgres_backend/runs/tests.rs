@@ -130,3 +130,42 @@ async fn every_field_of_a_run_has_a_column() {
     storage.create_run(&full).await.unwrap();
     assert_eq!(storage.get_run("r1").await.unwrap(), Some(full));
 }
+
+/// A run without an executor is canceled only while it has not ended, and
+/// against a fail-out at the same time exactly one writer wins.
+#[tokio::test]
+async fn cancel_run_if_active_has_one_winner_and_leaves_ended_runs_alone() {
+    let Some(storage) = test_storage().await else {
+        return;
+    };
+    let mut runs: Vec<RunRecord> = (0..20)
+        .map(|i| run(&format!("c{i}"), RunStatus::Started))
+        .collect();
+    runs.push(run("done", RunStatus::Success));
+    storage.create_runs(&runs).await.unwrap();
+
+    let races = (0..20).map(|i| {
+        let storage = &storage;
+        async move {
+            let run_id = format!("c{i}");
+            let (canceled, failed) = tokio::join!(
+                storage.cancel_run_if_active(&run_id, 5000),
+                storage.fail_run_if_active(&run_id, 5000)
+            );
+            let (canceled, failed) = (canceled.unwrap(), failed.unwrap());
+            assert_ne!(canceled, failed, "{run_id}: exactly one side must win");
+            let expected = if canceled {
+                RunStatus::Canceled
+            } else {
+                RunStatus::Failure
+            };
+            let stored = storage.get_run(&run_id).await.unwrap().unwrap();
+            assert_eq!(stored.status, expected, "{run_id}");
+        }
+    });
+    futures_util::future::join_all(races).await;
+
+    assert!(!storage.cancel_run_if_active("done", 6000).await.unwrap());
+    let stored = storage.get_run("done").await.unwrap().unwrap();
+    assert_eq!(stored.status, RunStatus::Success);
+}
