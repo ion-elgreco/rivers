@@ -1,6 +1,6 @@
 name: release-helm
 
-# Publishes the rivers + rivers-crds Helm charts to ghcr.io as OCI artifacts
+# Publishes the rivers, rivers-crds and rivers-armada-worker Helm charts to ghcr.io as OCI artifacts
 # on tag push (v*.*.*). The chart `version` and `appVersion` are overridden
 # at package time to match the git tag — Chart.yaml stays at a placeholder
 # so we don't have to bump it on every release.
@@ -78,6 +78,10 @@ jobs:
             --app-version "${VERSION}" \
             --destination dist/charts
           helm package deploy/helm/rivers \
+            --version "${VERSION}" \
+            --app-version "${VERSION}" \
+            --destination dist/charts
+          helm package deploy/helm/rivers-armada-worker \
             --version "${VERSION}" \
             --app-version "${VERSION}" \
             --destination dist/charts

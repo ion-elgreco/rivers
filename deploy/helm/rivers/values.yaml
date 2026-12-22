@@ -304,6 +304,46 @@ otel:
     existingSecret: ""
     secretKey: headers
 
+# Armada, for jobs that use `Executor.armada(...)`: run pods stay in this
+# cluster and submit each step as an Armada job, which Armada schedules onto a
+# worker cluster. Install the rivers-armada-worker chart in every worker
+# cluster. Empty `url` leaves Armada out.
+armada:
+  # host:port of the Armada server's gRPC API, e.g. armada.example.com:443.
+  url: ""
+  tls: true
+  # CA that signs the Armada server's certificate, when it is not one of the
+  # system roots: a Secret in the rivers namespace with the PEM bundle. It is
+  # mounted into the operator, code location pods and run pods.
+  ca:
+    existingSecret: ""
+    secretKey: ca.crt
+  # Base address of Armada's UI (Lookout); steps then link to their job there.
+  lookoutUrl: ""
+  # Base address of the rivers UI as users reach it; Armada jobs then link
+  # back to their run.
+  riversUrl: ""
+  # Address of SurrealDB as pods in the worker clusters reach it, e.g.
+  # wss://surreal.example.com. Required with SurrealDB storage. With
+  # PostgreSQL, each worker cluster's copy of the storage URL Secret carries
+  # the address instead.
+  workerSurrealEndpoint: ""
+  auth:
+    # none | kubernetes | oidc | bearer | basic.
+    # kubernetes: pods present their own service account token, which Armada
+    # has this cluster review; nothing to store or rotate. Armada's
+    # `kubernetesAuth` must trust this cluster.
+    type: none
+    # Secret in the rivers namespace holding the one secret of the type:
+    # the client secret (oidc), the token (bearer) or the password (basic).
+    existingSecret: ""
+    secretKey: secret
+    username: ""
+    oidc:
+      tokenUrl: ""
+      clientId: ""
+      scopes: []
+
 # rivers.toml for code-location, run, and step pods. Replaces a rivers.toml
 # in the image. Empty mounts nothing.
 riversToml: {}

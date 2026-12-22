@@ -493,6 +493,59 @@ def test_execute_step_applies_the_records_config(resolved_tmp_path, monkeypatch)
     assert (resolved_tmp_path / "cfg_seen.txt").read_text() == "0.75 bronze"
 
 
+@pytest.mark.parametrize("status", ["Success", "Failure"])
+def test_execute_step_runs_whatever_status_an_earlier_step_left(
+    resolved_tmp_path, monkeypatch, status
+):
+    """Every step pod of a run writes the run's status when its own step
+    ends, so a later step pod finds "Success" or "Failure" there while the
+    run is still going. It must run its step all the same."""
+    (resolved_tmp_path / f"defs_over_{status}.py").write_text(CONFIG_REPO_MODULE)
+    store = _cloud_env(monkeypatch, resolved_tmp_path / f"storage_over_{status}")
+    monkeypatch.setenv("RIVERS_SURREAL_ENDPOINT", "ws://unused")
+    store._create_run(f"pod-over-{status}", "", status, 1, node_names=["cfg"])
+
+    result = runner.invoke(
+        app,
+        [
+            "execute-step",
+            f"defs_over_{status}",
+            "--step-key",
+            "cfg",
+            "--run-id",
+            f"pod-over-{status}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "not executed" not in result.output
+    assert (resolved_tmp_path / "cfg_seen.txt").exists()
+
+
+def test_execute_step_does_nothing_once_cancellation_is_requested(
+    resolved_tmp_path, monkeypatch
+):
+    (resolved_tmp_path / "defs_cancel_step.py").write_text(CONFIG_REPO_MODULE)
+    store = _cloud_env(monkeypatch, resolved_tmp_path / "storage_cancel_step")
+    monkeypatch.setenv("RIVERS_SURREAL_ENDPOINT", "ws://unused")
+    store._create_run("pod-cancel-step", "", "Started", 1, node_names=["cfg"])
+    store.request_cancellation("pod-cancel-step")
+
+    result = runner.invoke(
+        app,
+        [
+            "execute-step",
+            "defs_cancel_step",
+            "--step-key",
+            "cfg",
+            "--run-id",
+            "pod-cancel-step",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "not executed" in result.output
+    assert not (resolved_tmp_path / "cfg_seen.txt").exists()
+
+
 def test_execute_step_without_a_run_record_fails_loudly(resolved_tmp_path, monkeypatch):
     (resolved_tmp_path / "defs_cfg_missing.py").write_text(CONFIG_REPO_MODULE)
     _cloud_env(monkeypatch, resolved_tmp_path / "storage_cfg_missing")
@@ -736,3 +789,37 @@ def test_the_failure_of_a_run_names_the_partitions_that_ran(
         key for kind, key in store._stored_keys(run_id)[1] if kind == "StepFailure"
     ]
     assert failures == [failed]
+
+
+def test_armada_attempt_counts_the_tries_armada_made_before_this_one():
+    """When Armada retries a job it starts the same pod spec again, so the
+    pod cannot read its attempt from the spec. Each try records its Armada
+    run id on StepStart; the other ids recorded for the step came first."""
+    from types import SimpleNamespace
+
+    from rivers.cli.run import _armada_attempt
+
+    def start(asset_key, armada_run_id=None):
+        metadata = [("rivers/armada_run_id", armada_run_id)] if armada_run_id else []
+        return SimpleNamespace(
+            event_type="StepStart", asset_key=asset_key, metadata=metadata
+        )
+
+    events = [
+        start("orders", "run-a"),
+        start("orders", "run-b"),
+        start("orders", "run-b"),  # a multi-asset step starts once per output
+        start("customers", "run-z"),  # another step's tries do not count
+        start("orders"),  # a start outside Armada carries no id
+        SimpleNamespace(
+            event_type="StepFailure",
+            asset_key="orders",
+            metadata=[("rivers/armada_run_id", "not-a-start")],
+        ),
+    ]
+    storage = SimpleNamespace(get_events_for_run=lambda run_id: events)
+
+    assert _armada_attempt(storage, "r", "orders", "run-c") == 3
+    # This try's own StepStart may already be recorded.
+    assert _armada_attempt(storage, "r", "orders", "run-b") == 2
+    assert _armada_attempt(storage, "r", "fresh", "run-a") == 1

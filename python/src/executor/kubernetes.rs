@@ -42,7 +42,7 @@ pub(crate) struct KubernetesBackend {
 /// Process-scoped kube client. `kube_client::Client` is internally `Arc`-y, so
 /// every batch holds a cheap clone of the same underlying connection pool —
 /// one `try_default()` per run pod, not per level batch.
-async fn shared_kube_client() -> anyhow::Result<kube_client::Client> {
+pub(super) async fn shared_kube_client() -> anyhow::Result<kube_client::Client> {
     static CLIENT: OnceCell<kube_client::Client> = OnceCell::const_new();
     CLIENT
         .get_or_try_init(|| async {
@@ -58,7 +58,9 @@ async fn shared_kube_client() -> anyhow::Result<kube_client::Client> {
 /// single CodeLocation throughout its lifetime. Forwarded verbatim to step
 /// pods so `valueFrom.secretKeyRef` / `configMapKeyRef` / `fieldRef`
 /// semantics survive the orchestrator → step-pod hop.
-async fn fetch_code_location_env(client: &kube_client::Client) -> anyhow::Result<Vec<EnvVar>> {
+pub(super) async fn fetch_code_location_env(
+    client: &kube_client::Client,
+) -> anyhow::Result<Vec<EnvVar>> {
     static CACHE: OnceCell<Vec<EnvVar>> = OnceCell::const_new();
     CACHE
         .get_or_try_init(|| async {
@@ -442,9 +444,9 @@ impl ExecutorBackend for KubernetesBackend {
             config,
         });
 
-        let ends = py.detach(move || {
+        let ends = py.detach(|| {
             rt().block_on(run_steps_to_completion(
-                backend,
+                Arc::clone(&backend),
                 storage,
                 run_id,
                 code_location_id,
@@ -453,6 +455,6 @@ impl ExecutorBackend for KubernetesBackend {
             ))
         });
 
-        record_ladder_ends::<K8sAttempts>(py, ctx, &step_names, &ends, failures);
+        record_ladder_ends(py, ctx, backend.as_ref(), &step_names, &ends, failures);
     }
 }

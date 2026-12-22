@@ -73,11 +73,71 @@ fn asset_chip_status(asset_events: &[StoredEvent]) -> (&'static str, &'static st
         ("Failed", "failed")
     } else if has_success {
         ("Success", "success")
+    } else if waits_in_external_queue(asset_events) {
+        ("Queued", "queued")
     } else if has_start {
         ("Running", "running")
     } else {
         ("Pending", "pending")
     }
+}
+
+/// The step's latest attempt was handed to an external scheduler (Armada) and
+/// has not started there yet.
+fn waits_in_external_queue(asset_events: &[StoredEvent]) -> bool {
+    let latest = |wanted: fn(&EventType) -> bool| {
+        asset_events
+            .iter()
+            .filter(|e| wanted(&e.event_type))
+            .map(|e| e.timestamp)
+            .max()
+    };
+    match (
+        latest(|t| matches!(t, EventType::StepQueued)),
+        latest(|t| matches!(t, EventType::StepStart)),
+    ) {
+        (Some(queued), Some(started)) => queued > started,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The pools whose slots the step holds while it waits in the external
+/// queue. Those slots do no work until the job starts, and other steps that
+/// could use them wait: worth showing.
+fn pools_held_while_queued(asset_events: &[StoredEvent]) -> Option<String> {
+    if !waits_in_external_queue(asset_events) {
+        return None;
+    }
+    let claimed = asset_events
+        .iter()
+        .filter(|e| matches!(e.event_type, EventType::StepSlotClaimed))
+        .max_by_key(|e| e.timestamp)?;
+    let released_since = asset_events.iter().any(|e| {
+        matches!(e.event_type, EventType::StepSlotReleased) && e.timestamp >= claimed.timestamp
+    });
+    if released_since {
+        return None;
+    }
+    claimed
+        .metadata
+        .iter()
+        .find(|(key, _)| key == "pools")
+        .map(|(_, pools)| pools.as_text())
+        .filter(|pools| !pools.is_empty())
+}
+
+/// Where the step's latest job is in the external scheduler's own UI.
+fn external_job_url(asset_events: &[StoredEvent]) -> Option<String> {
+    asset_events
+        .iter()
+        .filter(|e| matches!(e.event_type, EventType::StepQueued))
+        .max_by_key(|e| e.timestamp)?
+        .metadata
+        .iter()
+        .find(|(key, _)| key == "rivers/armada_url")
+        .map(|(_, url)| url.as_text())
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
 }
 
 /// Event log lives in the main LogPanel below — selection filters it, so we
@@ -116,6 +176,8 @@ pub fn RunAssetDrawer(
         .max();
     let has_start = start_ns.is_some();
     let (status_label, chip) = asset_chip_status(&asset_step_events);
+    let armada_url = external_job_url(&asset_step_events);
+    let held_pools = pools_held_while_queued(&asset_step_events);
     let status_for_chip = chip.to_string();
     // For finished steps the duration is fixed; for running steps it ticks
     // each second by re-reading the global `now` clock.
@@ -288,6 +350,20 @@ pub fn RunAssetDrawer(
                         <div class="run-asset-drawer-kv-label">"STATUS"</div>
                         <div class="run-asset-drawer-kv-value">{status_label}</div>
                     </div>
+                    {held_pools.map(|pools| view! {
+                        <div class="run-asset-drawer-kv" title="These pool slots are held while the job waits in Armada's queue. Map the pool to an ArmadaResource to have Armada count it instead.">
+                            <div class="run-asset-drawer-kv-label">"HOLDING SLOTS"</div>
+                            <div class="run-asset-drawer-kv-value" style="color:var(--warning)">{pools}</div>
+                        </div>
+                    })}
+                    {armada_url.map(|url| view! {
+                        <div class="run-asset-drawer-kv">
+                            <div class="run-asset-drawer-kv-label">"ARMADA"</div>
+                            <div class="run-asset-drawer-kv-value">
+                                <a href=url target="_blank" rel="noopener noreferrer">"Open job ↗"</a>
+                            </div>
+                        </div>
+                    })}
                     <div class="run-asset-drawer-kv">
                         <div class="run-asset-drawer-kv-label">"EVENTS"</div>
                         <div class="run-asset-drawer-kv-value">{move || (mat_total.get() + obs_total.get() + act_total.get() + del_total.get() + step_count).to_string()}</div>
@@ -406,6 +482,7 @@ pub fn RunAssetDrawer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::MetadataDisplay;
 
     fn ev(event_type: EventType, partition_key: Option<&str>) -> StoredEvent {
         StoredEvent {
@@ -438,6 +515,91 @@ mod tests {
             ev(EventType::StepFailure, None),
         ];
         assert_eq!(asset_chip_status(&events), ("Failed", "failed"));
+    }
+
+    fn at(event_type: EventType, timestamp: i64) -> StoredEvent {
+        StoredEvent {
+            timestamp,
+            ..ev(event_type, None)
+        }
+    }
+
+    #[test]
+    fn queued_until_the_latest_attempt_starts() {
+        let queued = [at(EventType::StepQueued, 1)];
+        assert_eq!(asset_chip_status(&queued), ("Queued", "queued"));
+
+        let started = [at(EventType::StepQueued, 1), at(EventType::StepStart, 2)];
+        assert_eq!(asset_chip_status(&started), ("Running", "running"));
+
+        // A retry is a new job: queued again after the first attempt ran.
+        let retried = [
+            at(EventType::StepQueued, 1),
+            at(EventType::StepStart, 2),
+            at(EventType::StepRetry, 3),
+            at(EventType::StepQueued, 4),
+        ];
+        assert_eq!(asset_chip_status(&retried), ("Queued", "queued"));
+    }
+
+    #[test]
+    fn slots_held_while_queued_are_named_until_released_or_started() {
+        let claimed = |timestamp| StoredEvent {
+            metadata: vec![(
+                "pools".to_string(),
+                MetadataDisplay::Text("db,warehouse".to_string()),
+            )],
+            ..at(EventType::StepSlotClaimed, timestamp)
+        };
+        let queued = [claimed(1), at(EventType::StepQueued, 2)];
+        assert_eq!(
+            pools_held_while_queued(&queued).as_deref(),
+            Some("db,warehouse")
+        );
+
+        let started = [
+            claimed(1),
+            at(EventType::StepQueued, 2),
+            at(EventType::StepStart, 3),
+        ];
+        assert_eq!(pools_held_while_queued(&started), None);
+
+        let released = [
+            claimed(1),
+            at(EventType::StepQueued, 2),
+            at(EventType::StepSlotReleased, 3),
+        ];
+        assert_eq!(pools_held_while_queued(&released), None);
+
+        // Counted by Armada: queued, and nothing claimed in rivers.
+        assert_eq!(
+            pools_held_while_queued(&[at(EventType::StepQueued, 1)]),
+            None
+        );
+    }
+
+    #[test]
+    fn links_to_the_latest_job_only_over_http() {
+        let with_url = |timestamp, url: &str| StoredEvent {
+            metadata: vec![(
+                "rivers/armada_url".to_string(),
+                MetadataDisplay::Text(url.to_string()),
+            )],
+            ..at(EventType::StepQueued, timestamp)
+        };
+        let events = [
+            with_url(1, "https://lookout.example.com/jobs/a"),
+            with_url(2, "https://lookout.example.com/jobs/b"),
+        ];
+        assert_eq!(
+            external_job_url(&events).as_deref(),
+            Some("https://lookout.example.com/jobs/b")
+        );
+        assert_eq!(
+            external_job_url(&[with_url(1, "javascript:alert(1)")]),
+            None
+        );
+        assert_eq!(external_job_url(&[at(EventType::StepQueued, 1)]), None);
     }
 
     #[test]

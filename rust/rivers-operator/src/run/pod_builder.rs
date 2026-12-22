@@ -81,14 +81,18 @@ pub fn build_executor_pod(
             restart_policy: Some("Never".to_string()),
             security_context: graft.security_context,
             init_containers: graft.init_containers,
-            volumes: config_file_cfg.with_volume(graft.volumes),
+            volumes: rivers_armada::config::with_ca_volume(
+                config_file_cfg.with_volume(graft.volumes),
+            ),
             containers: vec![Container {
                 name: "executor".to_string(),
                 image: Some(spec.image.clone()),
                 image_pull_policy: Some("IfNotPresent".to_string()),
                 command: Some(graft.command),
                 working_dir: graft.working_dir,
-                volume_mounts: config_file_cfg.with_mount(graft.volume_mounts),
+                volume_mounts: rivers_armada::config::with_ca_mount(
+                    config_file_cfg.with_mount(graft.volume_mounts),
+                ),
                 args: Some(build_execute_args(spec, run_id, resume, storage_pod_cfg)),
                 resources: Some(ResourceRequirements {
                     requests: Some(BTreeMap::from([
@@ -161,6 +165,9 @@ pub fn build_executor_pod(
                     env.extend(graft.env);
                     env.extend(rivers_k8s::env::build_otel_pod_env(otel_pod_cfg));
                     env.extend(rivers_k8s::env::build_config_file_env(config_file_cfg));
+                    env.extend(rivers_armada::config::connection_pod_env(&|name| {
+                        std::env::var(name).ok()
+                    }));
                     rivers_k8s::env::merge_env(env, cl_spec.env.iter().cloned())
                 }),
                 ..Default::default()

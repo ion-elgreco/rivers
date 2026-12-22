@@ -1,0 +1,37 @@
+[package]
+name = "rivers-armada"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+# Armada's own client: the generated API types, the submit/cancel/watch calls
+# and the token-provider seam. Its Kubernetes types are generated from the
+# upstream protos, so `pod` converts from the `k8s-openapi` ones rivers builds.
+# 0.2.2 (April 2026) is older than `JobFailedEvent.retryable`, so the event
+# stream is decoded with the messages in `wire` instead of the crate's.
+armada-client = "0.2.2"
+rivers-core = { path = "../rivers-core" }
+rivers-k8s = { path = "../rivers-k8s" }
+k8s-openapi.workspace = true
+tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"] }
+prost.workspace = true
+tonic-prost.workspace = true
+http = "1"
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+futures = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+reqwest = { workspace = true, features = ["rustls", "json"] }
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["server", "router", "transport"] }
+tower-service = "0.3"

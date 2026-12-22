@@ -83,6 +83,11 @@ impl PyJob {
         }
     }
 
+    /// Give the job's executor the repository's Armada-managed pools.
+    pub(crate) fn bind_armada_pools(&mut self, pools: &HashMap<String, String>) {
+        self.executor = self.executor.take().map(|e| e.with_armada_pools(pools));
+    }
+
     pub(crate) fn set_storage(&mut self, storage: ScopedStorageHandle<AnyStorage>) {
         self.storage = Some(DetachOnClose::new(storage));
     }

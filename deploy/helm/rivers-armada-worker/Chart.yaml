@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rivers-armada-worker
+description: What rivers step pods need in a cluster that Armada schedules them onto — install once per worker cluster
+type: application
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"

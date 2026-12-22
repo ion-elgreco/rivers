@@ -1,0 +1,190 @@
+suite: Armada connection
+templates:
+  - templates/operator-deployment.yaml
+  - templates/executor-rbac.yaml
+release:
+  name: rivers
+  namespace: rivers
+tests:
+  - it: emits no Armada env by default
+    template: templates/operator-deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_URL
+          any: true
+
+  - it: needs the worker-side SurrealDB address with SurrealDB storage
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+    asserts:
+      - failedTemplate:
+          errorPattern: armada.workerSurrealEndpoint must be set
+
+  - it: url and worker endpoint — plain env, no credentials
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.lookoutUrl: https://lookout.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_URL
+            value: armada.example.com:443
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT
+            value: wss://surreal.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_LOOKOUT_URL
+            value: https://lookout.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_AUTH_TYPE
+            value: none
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_AUTH_SECRET_NAME
+          any: true
+
+  - it: oidc — client secret by reference, with the coordinates for the operator to forward
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.auth.type: oidc
+      armada.auth.existingSecret: armada-auth
+      armada.auth.secretKey: client-secret
+      armada.auth.oidc.tokenUrl: https://idp.example.com/token
+      armada.auth.oidc.clientId: rivers
+      armada.auth.oidc.scopes: [armada, openid]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_OIDC_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: armada-auth
+                key: client-secret
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_AUTH_SECRET_NAME
+            value: armada-auth
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_AUTH_SECRET_KEY
+            value: client-secret
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_OIDC_SCOPES
+            value: armada openid
+
+  - it: a CA Secret is mounted and pointed at, with its name for the operator to forward
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.ca.existingSecret: armada-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_CA_FILE
+            value: /etc/rivers/armada-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RIVERS_ARMADA_CA_SECRET_NAME
+            value: armada-ca
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: rivers-armada-ca
+            mountPath: /etc/rivers/armada-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: rivers-armada-ca
+            secret:
+              secretName: armada-ca
+
+  - it: no CA volume without a CA Secret
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: rivers-armada-ca
+          any: true
+
+  - it: a type with a secret needs its Secret
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.auth.type: bearer
+    asserts:
+      - failedTemplate:
+          errorPattern: armada.auth.existingSecret must be set
+
+  - it: refuses an unknown auth type
+    template: templates/operator-deployment.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.auth.type: kerberos
+    asserts:
+      - failedTemplate:
+          errorPattern: armada.auth.type must be one of
+
+  - it: kubernetes auth lets the run pods and the operator have their tokens reviewed
+    template: templates/executor-rbac.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+      armada.auth.type: kubernetes
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: system:auth-delegator
+      - contains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: rivers-executor
+            namespace: rivers
+      - contains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: rivers-operator
+            namespace: rivers
+
+  - it: no cluster-wide binding without kubernetes auth
+    template: templates/executor-rbac.yaml
+    set:
+      armada.url: armada.example.com:443
+      armada.workerSurrealEndpoint: wss://surreal.example.com
+    asserts:
+      - hasDocuments:
+          count: 3

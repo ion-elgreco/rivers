@@ -19,6 +19,7 @@ Example::
 
 from rivers import exceptions
 from rivers._core import (
+    ArmadaResource,
     Backoff,
     Compute,
     ComputeEscalation,
@@ -112,6 +113,7 @@ from rivers.io_handlers import BaseIOHandler, InMemoryIOHandler, PickleIOHandler
 from rivers.resource import Resource
 
 __all__ = [
+    "ArmadaResource",
     "exceptions",
     "action",
     "ActionConcurrency",

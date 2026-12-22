@@ -164,6 +164,7 @@ impl From<rivers_core::storage::EventType> for EventType {
             rivers_core::storage::EventType::StepSuccess => Self::StepSuccess,
             rivers_core::storage::EventType::StepFailure => Self::StepFailure,
             rivers_core::storage::EventType::StepRetry => Self::StepRetry,
+            rivers_core::storage::EventType::StepQueued => Self::StepQueued,
             rivers_core::storage::EventType::RunQueued => Self::RunQueued,
             rivers_core::storage::EventType::RunDequeued => Self::RunDequeued,
             rivers_core::storage::EventType::RunLaunchFailed => Self::RunLaunchFailed,

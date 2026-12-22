@@ -149,7 +149,7 @@ test-rust: wasm-dev
 # Run Helm chart unit tests (requires `helm plugin install https://github.com/helm-unittest/helm-unittest`)
 test-helm:
     helm dependency update deploy/helm/rivers >/dev/null
-    helm unittest deploy/helm/rivers
+    helm unittest deploy/helm/rivers deploy/helm/rivers-armada-worker
 
 # Run rivers-ui browser component tests in headless `chrome` (default) or `firefox` — requires matching driver on PATH
 wasm-test browser="chrome":
@@ -251,9 +251,11 @@ site-deploy push="--push":
 
 # === K8s Integration Testing ===
 
-linux_target := "aarch64-unknown-linux-gnu"
+# Architecture of the k3d cluster's images; dev/k3d/setup.sh reads it too.
+k8s_arch := env_var_or_default("RIVERS_K8S_ARCH", "arm64")
+linux_target := if k8s_arch == "amd64" { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" }
 # rivers-runtime is static: the runtime image copies it whatever its libc.
-linux_musl_target := "aarch64-unknown-linux-musl"
+linux_musl_target := if k8s_arch == "amd64" { "x86_64-unknown-linux-musl" } else { "aarch64-unknown-linux-musl" }
 cluster_name := env_var_or_default("RIVERS_K3D_CLUSTER", "rivers-test")
 
 # Regenerate CRD YAML from Rust types (source of truth) into the rivers-crds Helm chart
@@ -341,6 +343,10 @@ k8s-down:
 # Run K8s integration tests (cluster must be running)
 k8s-test:
     uv run --no-sync pytest python/tests/integration/kubernetes/ -v
+
+# Run the Armada integration tests (cluster brought up with RIVERS_K8S_ARMADA=1)
+k8s-test-armada:
+    RIVERS_K8S_ARMADA=1 uv run --no-sync pytest python/tests/integration/kubernetes/test_armada.py -v
 
 # Block until the deployed stack is ready (operator, storage, baseline CodeLocation)
 k8s-wait:

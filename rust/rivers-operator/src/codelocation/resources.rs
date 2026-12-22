@@ -113,6 +113,9 @@ pub fn build_deployment(
     );
     env.extend(graft.env);
     env.extend(rivers_k8s::env::build_config_file_env(config_file_cfg));
+    env.extend(rivers_armada::config::connection_pod_env(&|name| {
+        std::env::var(name).ok()
+    }));
     let env = rivers_k8s::env::merge_env(env, spec.env.iter().cloned());
 
     Deployment {
@@ -154,7 +157,9 @@ pub fn build_deployment(
                     image_pull_secrets: pull_secrets,
                     security_context: graft.security_context,
                     init_containers: graft.init_containers,
-                    volumes: config_file_cfg.with_volume(graft.volumes),
+                    volumes: rivers_armada::config::with_ca_volume(
+                        config_file_cfg.with_volume(graft.volumes),
+                    ),
                     containers: vec![Container {
                         name: MAIN_CONTAINER.to_string(),
                         image: Some(resolved_image.to_string()),
@@ -198,7 +203,9 @@ pub fn build_deployment(
                         termination_message_policy: Some("FallbackToLogsOnError".to_string()),
                         resources: Some(spec.resources.clone()),
                         env: Some(env),
-                        volume_mounts: config_file_cfg.with_mount(graft.volume_mounts),
+                        volume_mounts: rivers_armada::config::with_ca_mount(
+                            config_file_cfg.with_mount(graft.volume_mounts),
+                        ),
                         ..Default::default()
                     }],
                     ..Default::default()

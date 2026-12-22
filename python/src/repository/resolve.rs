@@ -177,6 +177,7 @@ impl PyCodeRepository {
                     )));
                 }
                 job.maybe_set_executor(default_executor.clone());
+                job.bind_armada_pools(&self.armada_pools);
                 job.validate_and_build_plan(
                     resolved_graph,
                     node_map,
@@ -194,6 +195,48 @@ impl PyCodeRepository {
                     job.action.as_deref(),
                 )?;
                 jobs.push(job);
+            }
+        }
+
+        // A step pod runs one step in-process whatever its run's executor
+        // is, so what follows is the orchestrator's to check.
+        if !crate::executor::in_step_pod() {
+            use crate::executor::armada_pools::{
+                ensure_armada_pools_run_on_armada, warn_about_armada_trade_offs,
+            };
+            let mut warned_pools = std::collections::BTreeSet::new();
+            ensure_armada_pools_run_on_armada(
+                &self.armada_pools,
+                node_map,
+                node_map.keys(),
+                &default_executor,
+                "the repository's default executor",
+            )?;
+            warn_about_armada_trade_offs(
+                &self.armada_pools,
+                node_map,
+                node_map.keys(),
+                &default_executor,
+                &mut warned_pools,
+            );
+            for job in &jobs {
+                let Some(executor) = &job.executor else {
+                    continue;
+                };
+                ensure_armada_pools_run_on_armada(
+                    &self.armada_pools,
+                    node_map,
+                    &job.node_names,
+                    executor,
+                    &format!("job '{}'", job.name()),
+                )?;
+                warn_about_armada_trade_offs(
+                    &self.armada_pools,
+                    node_map,
+                    &job.node_names,
+                    executor,
+                    &mut warned_pools,
+                );
             }
         }
 
@@ -416,9 +459,13 @@ impl PyCodeRepository {
                 }
             }
             let mut seen_pools: HashSet<String> = HashSet::new();
+            // A pool that Armada counts has no row here: nothing in rivers
+            // may claim it.
             for node in node_map.values() {
                 for (pool_key, _) in node.pool() {
-                    seen_pools.insert(pool_key);
+                    if !self.armada_pools.contains_key(&pool_key) {
+                        seen_pools.insert(pool_key);
+                    }
                 }
             }
             let explicit_keys: HashSet<&String> = self
@@ -447,7 +494,21 @@ impl PyCodeRepository {
                     }))
                     .await
                     .into_iter()
-                    .collect::<anyhow::Result<Vec<()>>>()
+                    .collect::<anyhow::Result<Vec<()>>>()?;
+                    // The orchestrator's view; a step pod resolves the same
+                    // repository and need not write it again.
+                    if !crate::executor::in_step_pod() {
+                        storage_handle
+                            .backend()
+                            .kv_set(
+                                &crate::executor::armada_pools::kv_key(
+                                    storage_handle.code_location_id(),
+                                ),
+                                &serde_json::to_vec(&self.armada_pools)?,
+                            )
+                            .await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
                 })
                 .map(|_| ())
                 .map_err(|e| {

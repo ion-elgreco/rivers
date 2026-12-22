@@ -66,6 +66,8 @@ pub struct PyCodeRepository {
     pub(crate) run_queue_config: Option<Py<crate::concurrency::PyRunQueueConfig>>,
     pub(crate) run_backend_config: Option<Py<crate::concurrency::PyRunBackendConfig>>,
     pool_limits: Option<HashMap<String, i32>>,
+    /// Pools that Armada counts: pool key to floating resource name.
+    armada_pools: HashMap<String, String>,
     pub(crate) state: SharedState,
     resolve_lock: ResolveLock,
     backfill_cancel_flags:
@@ -105,7 +107,7 @@ impl PyCodeRepository {
         default_retry_policy: Option<Bound<'py, PyAny>>,
         run_queue: Option<Py<crate::concurrency::PyRunQueueConfig>>,
         run_backend: Option<Py<crate::concurrency::PyRunBackendConfig>>,
-        pool_limits: Option<HashMap<String, i32>>,
+        pool_limits: Option<HashMap<String, crate::executor::armada_pools::PoolLimitArg>>,
     ) -> PyResult<Self> {
         // Class-form assets (types subclassing Asset) desugar here — at
         // registration, not at class creation.
@@ -136,6 +138,8 @@ impl PyCodeRepository {
                 )));
             }
         }
+        let (pool_limits, armada_pools) =
+            crate::executor::armada_pools::split_pool_limits(pool_limits);
         Ok(Self {
             raw_assets,
             raw_tasks: tasks.unwrap_or_default(),
@@ -168,6 +172,7 @@ impl PyCodeRepository {
             run_queue_config: run_queue,
             run_backend_config: run_backend,
             pool_limits,
+            armada_pools,
             state: SharedState::default(),
             resolve_lock: ResolveLock::default(),
             backfill_cancel_flags: Arc::new(std::sync::Mutex::new(HashMap::new())),

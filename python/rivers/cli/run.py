@@ -171,6 +171,24 @@ def execute(
         raise typer.Exit(1)
 
 
+def _armada_attempt(storage, run_id: str, step_key: str, armada_run_id: str) -> int:
+    """Which try of its Armada job this step pod is.
+
+    When Armada retries a job it starts the same pod spec again, so the
+    attempt number written into the spec stays the same. Each try has a new
+    ``ARMADA_JOB_RUN_ID``, which every try records on its ``StepStart``: the
+    tries before this one are the other ids recorded for the step.
+    """
+    earlier = {
+        value
+        for event in storage.get_events_for_run(run_id)
+        if event.event_type == "StepStart" and event.asset_key == step_key
+        for key, value in event.metadata
+        if key == "rivers/armada_run_id" and value != armada_run_id
+    }
+    return len(earlier) + 1
+
+
 @app.command(name="execute-step")
 def execute_step(
     ctx: typer.Context,
@@ -237,6 +255,20 @@ def execute_step(
 
     name = ", ".join(step_key)
     label = f"{name}[{mapping_key}]" if mapping_key else name
+    # Armada owns the retries (`Executor.armada(retries="armada")`): only it
+    # knows how often it has started this pod.
+    armada_run_id = os.environ.get("ARMADA_JOB_RUN_ID")
+    if armada_run_id and os.environ.get("RIVERS_STEP_FAILURE_HOOKS") == "orchestrator":
+        os.environ["RIVERS_STEP_ATTEMPT"] = str(
+            _armada_attempt(storage, run_id, step_key[0], armada_run_id)
+        )
+    # A step pod can start long after it was asked for: it may have waited in
+    # an external scheduler's queue while its run was cancelled. The run's
+    # status says nothing here: every step pod of the run writes it when its
+    # own step ends.
+    if storage.is_cancelled(run_id):
+        typer.echo(f"Step {label} not executed: run {run_id} was cancelled")
+        return
     try:
         _ = repo_obj.materialize(
             selection=list(step_key),

@@ -254,3 +254,6 @@ ds-bundle/
 .design-sync/pkg/dist/
 .design-sync/
 showcase/
+
+# Armada checkout fetched by dev/k3d/armada/up.sh
+dev/k3d/armada/.armada-src/

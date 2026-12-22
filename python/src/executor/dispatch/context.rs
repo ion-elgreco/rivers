@@ -174,6 +174,9 @@ impl<'a> BatchContext<'a> {
         &self,
         step: &rivers_core::execution::plan::ExecutionStep,
     ) -> (Arc<[(String, u32)]>, Option<Arc<AssetScope>>) {
+        if crate::executor::armada_pools::pools_counted_by_orchestrator() {
+            return (Arc::default(), None);
+        }
         let mut pools = self
             .repo
             .node_map

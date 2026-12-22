@@ -66,6 +66,21 @@ class AutomationDaemon:
         """
         ...
 
+class ArmadaResource:
+    """A concurrency pool that Armada counts, as one of its floating resources.
+
+    Give it as a value of ``CodeRepository(pool_limits=...)``. A step that
+    claims the pool then requests that many units of the resource, and Armada
+    keeps its job queued until they are free. The limit is Armada's scheduler
+    configuration; rivers neither knows nor enforces it. Steps that claim the
+    pool must run on :meth:`Executor.armada`.
+    """
+
+    name: str
+    """Name of the floating resource in Armada's scheduler configuration."""
+
+    def __init__(self, name: str) -> None: ...
+
 class RunQueueConfig:
     """Run-queue limits applied by the queue dequeuer."""
 
@@ -1027,6 +1042,7 @@ def runtime_info() -> dict[str, int]:
     ...
 
 __all__ = [
+    "ArmadaResource",
     "AutomationDaemon",
     "Asset",
     "AssetExecutionContext",

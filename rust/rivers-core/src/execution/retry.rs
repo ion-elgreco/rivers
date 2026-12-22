@@ -290,6 +290,13 @@ pub const ENV_STEP_ATTEMPT: &str = "RIVERS_STEP_ATTEMPT";
 /// Unset when the step has no policy.
 pub const ENV_STEP_RETRY_POLICY: &str = "RIVERS_STEP_RETRY_POLICY";
 
+/// Env var that, set to [`STEP_FAILURE_HOOKS_ORCHESTRATOR`], tells a step pod
+/// to leave failure hooks to its orchestrator. For a pod that an external
+/// scheduler may run again without the orchestrator deciding it: the pod
+/// cannot know whether its failure is the last.
+pub const ENV_STEP_FAILURE_HOOKS: &str = "RIVERS_STEP_FAILURE_HOOKS";
+pub const STEP_FAILURE_HOOKS_ORCHESTRATOR: &str = "orchestrator";
+
 /// A step pod's place on the retry ladder its orchestrator runs. The
 /// orchestrator owns the ladder (it re-creates the pod per attempt), so the pod
 /// itself never retries — but it has to know whether a failure is the last one,
@@ -298,6 +305,8 @@ pub const ENV_STEP_RETRY_POLICY: &str = "RIVERS_STEP_RETRY_POLICY";
 pub struct StepLadder {
     pub attempt: u32,
     pub policy: Option<RetryPolicy>,
+    /// The orchestrator fires this step's failure hooks, whatever the attempt.
+    pub hooks_by_orchestrator: bool,
 }
 
 impl StepLadder {
@@ -310,14 +319,25 @@ impl StepLadder {
             policy: policy
                 .filter(|p| !p.is_empty())
                 .and_then(|p| serde_json::from_str(p).ok()),
+            hooks_by_orchestrator: false,
         }
     }
 
     pub fn from_env() -> Self {
-        Self::from_values(
+        let mut ladder = Self::from_values(
             std::env::var(ENV_STEP_ATTEMPT).ok().as_deref(),
             std::env::var(ENV_STEP_RETRY_POLICY).ok().as_deref(),
-        )
+        );
+        ladder.hooks_by_orchestrator = std::env::var(ENV_STEP_FAILURE_HOOKS)
+            .is_ok_and(|v| v == STEP_FAILURE_HOOKS_ORCHESTRATOR);
+        ladder
+    }
+
+    /// Should this pod hold its failure hooks back for a failure classified
+    /// as `reason`? True when another attempt follows, and when the
+    /// orchestrator fires the hooks itself.
+    pub fn defers_failure_hooks(&self, reason: FailureReason, exc_types: &[String]) -> bool {
+        self.hooks_by_orchestrator || self.will_retry(reason, exc_types)
     }
 
     /// Will the orchestrator follow this failed attempt with another? The same
@@ -507,6 +527,7 @@ mod tests {
         let ladder = StepLadder {
             attempt: 1,
             policy: Some(p),
+            hooks_by_orchestrator: false,
         };
 
         assert!(ladder.will_retry(
@@ -514,6 +535,15 @@ mod tests {
             &["builtins.ConnectionError".to_string()]
         ));
         assert!(!ladder.will_retry(FailureReason::Error, &["builtins.ValueError".to_string()]));
+    }
+
+    #[test]
+    fn step_ladder_defers_hooks_to_an_orchestrator_that_fires_them() {
+        let mut ladder = StepLadder::from_values(Some("1"), None);
+        assert!(!ladder.defers_failure_hooks(FailureReason::Error, &[]));
+        ladder.hooks_by_orchestrator = true;
+        assert!(ladder.defers_failure_hooks(FailureReason::Error, &[]));
+        assert!(!ladder.will_retry(FailureReason::Error, &[]));
     }
 
     #[test]

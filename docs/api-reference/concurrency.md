@@ -122,6 +122,8 @@ repo = rs.CodeRepository(
 )
 ```
 
+A value of `pool_limits` can also be an `rs.ArmadaResource(name)`: the pool is then counted by Armada, as the floating resource `name`, for steps on the [Armada executor](executors.md#executorarmada). See [Pools on Armada](../concepts/concurrency.md#pools-on-armada).
+
 A step is admitted only when the pools it claims have free slots. Slots are leased and renewed automatically while the step runs. See [Storage → Pool Methods](storage.md#pool-methods) for runtime inspection (`get_pool_info`, `get_pool_slot_holders`).
 
 The CLI exposes the same operations:

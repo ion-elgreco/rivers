@@ -38,12 +38,15 @@ impl PyCodeRepository {
         if crate::executor::in_step_pod() {
             return Executor::InProcess {};
         }
-        self.default_executor.clone().unwrap_or(Executor::Parallel {
-            max_workers: std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-            max_async_concurrent: None,
-        })
+        self.default_executor
+            .clone()
+            .unwrap_or(Executor::Parallel {
+                max_workers: std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1),
+                max_async_concurrent: None,
+            })
+            .with_armada_pools(&self.armada_pools)
     }
 
     /// `job_name=None` records the run as ad-hoc (asset-selection only — no

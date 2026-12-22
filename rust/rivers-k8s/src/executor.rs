@@ -185,6 +185,39 @@ pub fn build_mapped_step_job_with(
     )
 }
 
+/// Labels that identify a step attempt's workload, whatever runs it.
+pub fn step_labels(
+    run_id: &str,
+    step_name: &str,
+    mapping_key: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::from([
+        ("rivers.io/run-id".to_string(), run_id.to_string()),
+        ("rivers.io/step".to_string(), sanitize_k8s_label(step_name)),
+        ("rivers.io/component".to_string(), "step-worker".to_string()),
+    ]);
+    if let Some(key) = mapping_key {
+        labels.insert("rivers.io/mapping-key".to_string(), sanitize_k8s_label(key));
+    }
+    labels
+}
+
+/// The name of attempt `attempt` of a step: what its Kubernetes Job is called,
+/// and the idempotency key of the same attempt on any other backend. Unique
+/// per run, step (and mapping key) and attempt, and at most 63 characters.
+pub fn step_attempt_name(
+    run_id: &str,
+    step_name: &str,
+    mapping_key: Option<&str>,
+    attempt: u32,
+) -> String {
+    let base = match mapping_key {
+        Some(key) => mapped_step_job_name(run_id, step_name, key),
+        None => step_job_name(run_id, step_name),
+    };
+    attempt_name(base, attempt)
+}
+
 fn attempt_name(base: String, attempt: u32) -> String {
     if attempt > 1 {
         format!("{base}-r{attempt}")
@@ -333,14 +366,7 @@ fn build_job_inner(
     mapping_key: Option<&str>,
     overrides: &StepJobOverrides,
 ) -> Job {
-    let mut labels = BTreeMap::from([
-        ("rivers.io/run-id".to_string(), config.run_id.clone()),
-        ("rivers.io/step".to_string(), sanitize_k8s_label(step_name)),
-        ("rivers.io/component".to_string(), "step-worker".to_string()),
-    ]);
-    if let Some(key) = mapping_key {
-        labels.insert("rivers.io/mapping-key".to_string(), sanitize_k8s_label(key));
-    }
+    let labels = step_labels(&config.run_id, step_name, mapping_key);
 
     Job {
         metadata: ObjectMeta {
@@ -619,6 +645,7 @@ mod tests {
             StepLadder {
                 attempt: 2,
                 policy: Some(policy),
+                hooks_by_orchestrator: false,
             }
         );
         assert!(ladder.will_retry(FailureReason::OutOfMemory, &[]));

@@ -14,6 +14,9 @@ pub enum EventType {
     /// A failed attempt is about to be retried. Metadata carries the attempt
     /// number, classified reason, and next delay/resources.
     StepRetry,
+    /// An executor handed the step attempt to an external scheduler, where it
+    /// waits for capacity. Metadata names the job there (see [`queued_meta`]).
+    StepQueued,
     // ── Concurrency observability events ──
     /// Run entered the queue (Queued status).
     RunQueued,
@@ -39,6 +42,24 @@ pub enum EventType {
     Deletion,
 }
 
+/// Metadata keys of a [`EventType::StepQueued`] event.
+pub mod queued_meta {
+    /// Id of the job in Armada.
+    pub const ARMADA_JOB_ID: &str = "rivers/armada_job_id";
+    pub const ARMADA_QUEUE: &str = "rivers/armada_queue";
+    /// Address of the job in Armada's UI; set only when the installation says
+    /// where that UI is.
+    pub const ARMADA_URL: &str = "rivers/armada_url";
+    /// On a `StepStart`: the id Armada gave the try of the job that started
+    /// the step. New for each try, so the distinct ids of a step count how
+    /// often Armada ran it.
+    pub const ARMADA_RUN_ID: &str = "rivers/armada_run_id";
+    /// On a `StepStart`: the memory limit of the container, in bytes, as the
+    /// node enforces it. Armada's retries can grow it without the pod spec
+    /// changing, so the spec does not say.
+    pub const MEMORY_LIMIT_BYTES: &str = "rivers/memory_limit_bytes";
+}
+
 impl EventType {
     /// Returns the data version if this is a Materialization or Observation event.
     pub fn data_version(&self) -> Option<&str> {
@@ -59,6 +80,7 @@ impl EventType {
             Self::StepSuccess => "StepSuccess",
             Self::StepFailure => "StepFailure",
             Self::StepRetry => "StepRetry",
+            Self::StepQueued => "StepQueued",
             Self::RunQueued => "RunQueued",
             Self::RunDequeued => "RunDequeued",
             Self::RunLaunchFailed => "RunLaunchFailed",
@@ -83,6 +105,7 @@ impl EventType {
             "StepSuccess" => Ok(Self::StepSuccess),
             "StepFailure" => Ok(Self::StepFailure),
             "StepRetry" => Ok(Self::StepRetry),
+            "StepQueued" => Ok(Self::StepQueued),
             "RunQueued" => Ok(Self::RunQueued),
             "RunDequeued" => Ok(Self::RunDequeued),
             "RunLaunchFailed" => Ok(Self::RunLaunchFailed),
@@ -111,7 +134,7 @@ impl EventType {
     /// Sort priority within the same timestamp.
     pub fn sort_order(&self) -> i64 {
         match self {
-            Self::StepStart => 0,
+            Self::StepStart | Self::StepQueued => 0,
             Self::Observation { .. } => 2,
             Self::Materialization { .. } | Self::ActionCompleted | Self::Deletion => 3,
             Self::StepSuccess | Self::StepFailure | Self::StepRetry => 4,
@@ -226,6 +249,7 @@ mod tests {
             EventType::StepSuccess,
             EventType::StepFailure,
             EventType::StepRetry,
+            EventType::StepQueued,
             EventType::RunQueued,
             EventType::RunDequeued,
             EventType::StepSlotClaimed,

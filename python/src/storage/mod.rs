@@ -877,6 +877,23 @@ impl PyStorage {
         })
     }
 
+    /// Pools that Armada counts, as pool key to floating resource name.
+    fn get_armada_pools(
+        &self,
+        py: Python<'_>,
+    ) -> PyResult<std::collections::HashMap<String, String>> {
+        py.detach(|| {
+            let scoped = self.scoped();
+            let key = crate::executor::armada_pools::kv_key(scoped.code_location_id());
+            let bytes = io_rt()
+                .block_on(self.backend().kv_get(&key))
+                .map_err(to_py_err)?;
+            Ok(bytes
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default())
+        })
+    }
+
     fn get_pool_info(&self, py: Python<'_>, pool_key: &str) -> PyResult<PyPoolInfo> {
         py.detach(|| {
             let info = io_rt()

@@ -1,0 +1,9 @@
+Step pods that Armada schedules into namespace {{ .Values.namespace }} of this cluster can now start:
+
+  service account  {{ .Values.serviceAccount.name }}{{ if not .Values.serviceAccount.create }} (not created by this chart){{ end }}
+  storage Secret   {{ include "rivers-armada-worker.createdSecret" . | default "managed outside this chart" }}
+
+Still yours to provide in this cluster:
+  - any Secret or ConfigMap that a CodeLocation's `spec.env` refers to by name;
+  - image pull secrets for the worker image;
+  - a network route from this cluster to the storage address.

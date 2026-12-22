@@ -126,10 +126,31 @@ Each attempt creates a fresh Job (`-r2`, `-r3`, … name suffixes — a finished
 
 On the in-process and parallel executors `escalate` is inert — a local Python process can't be handed more RAM than its host has. Timing-based retries work everywhere.
 
+## Retries on Armada
+
+Armada has its own retries, set per queue by its administrator. `Executor.armada(retries=...)` selects who owns them.
+
+| Mode | Armada does | Rivers does |
+|---|---|---|
+| `"hybrid"` (default) | Re-runs jobs whose pod never started, and whatever the queue's retry policy covers. | The full `RetryPolicy` for every attempt that ends for good. |
+| `"rivers"` | Nothing. Jobs are submitted fail-fast. | Everything. |
+| `"armada"` | Everything its queue policy covers. | Nothing. The first failure Armada does not retry fails the step. `RetryPolicy` is ignored, with a warning at `resolve()`. |
+
+In hybrid and rivers mode each rivers attempt is a new Armada job, so backoff and [escalation](#oom-escalation-on-kubernetes) work as on Kubernetes. A failure that Armada retries by itself does not use up `max_retries`. Keep the queue's policy to failures that never reached your code; [Installation → Armada](../installation/armada.md#recommended-queue-retry-policy) has an example.
+
+**Preemption** is Armada taking capacity back for a job that outranks yours, not the step failing. Armada never re-runs a preempted job, so rivers resubmits it, up to three times per attempt, without counting against `max_retries`. After that the preemption is an `INFRASTRUCTURE` failure and goes through the `RetryPolicy` like any other. In `"armada"` mode a preempted step fails.
+
+**Failure hooks** fire once, for the final failure, as everywhere. In `"armada"` mode a step pod cannot know whether Armada will run it again, so the run pod fires them, with no `context.config`.
+
+In `"armada"` mode each try Armada makes shows on the timeline as a `StepRetry`, and `RIVERS_STEP_ATTEMPT` in the pod counts Armada's tries. Armada's retry policy can grow a job's memory without the pod spec changing, so each `StepStart` records the limit the node really enforces (`rivers/memory_limit_bytes`).
+
+What `"armada"` mode cannot do, because Armada's retry engine cannot: back off between tries, escalate CPU, or cap memory growth.
+
 ## Executor behavior
 
 - **in_process** — attempts re-run inline; the backoff sleep releases the GIL.
 - **parallel** — a failed subprocess step is re-submitted to the worker pool. The exception raised in the worker is re-raised in the orchestrator, so exception-type `retry_on` lists match as usual.
+- **armada** — like kubernetes, with an Armada job per attempt; see [Retries on Armada](#retries-on-armada). A job that fails without a failure event is classified from Armada's event: its cause (`OOM` is `OUT_OF_MEMORY`), else the container's termination status, else `INFRASTRUCTURE`.
 - **kubernetes** — attempts re-create the step Job; classification comes from the step's own failure event when it wrote one, or from pod status when it didn't. The step pod stamps the failure reason and the exception's class hierarchy onto its `StepFailure` event, so exception-type allow-lists match across the pod boundary. A pod killed before it can write an event (e.g. OOM) is classified from pod status alone — only reason-based matching applies there. Failure hooks run in the step pod of the last attempt; when that pod is killed before it can run them, the run pod runs them instead, with no `context.config`.
 
 Concurrency slots (pools, the executor's step budget) are held per attempt: a non-zero backoff sleep releases them so waiting siblings (or other runs) can proceed, and re-claims them before the next attempt. Cancelling a run interrupts a backoff sleep within about a second on the in-process and parallel executors, and within a few seconds on Kubernetes (cancellation propagates through a per-run watcher).

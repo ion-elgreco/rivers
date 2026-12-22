@@ -266,6 +266,88 @@ OTEL_EXPORTER_OTLP_ENDPOINT on the operator pod must not reach child pods.
 {{- end }}
 {{- end -}}
 
+{{/*
+The Armada connection, for the operator. It forwards these to the code
+location and run pods it creates; step pods never get them. The one secret of
+the auth type (password, token or client secret) comes from
+`armada.auth.existingSecret`, and the Secret's coordinates travel along so
+that the operator can hand the pods the same reference.
+*/}}
+{{- define "rivers.armadaEnv" -}}
+{{- $a := .Values.armada -}}
+{{- if $a.url -}}
+{{- $type := $a.auth.type | default "none" -}}
+{{- if not (has $type (list "none" "basic" "bearer" "oidc" "kubernetes")) -}}
+{{ fail (printf "armada.auth.type must be one of none, basic, bearer, oidc, kubernetes; got %q" $type) }}
+{{- end -}}
+{{- if and (has $type (list "basic" "bearer" "oidc")) (not $a.auth.existingSecret) -}}
+{{ fail (printf "armada.auth.existingSecret must be set for armada.auth.type %q" $type) }}
+{{- end -}}
+{{- if and (not (eq (include "rivers.usePostgres" .) "true")) (not $a.workerSurrealEndpoint) -}}
+{{ fail "armada.workerSurrealEndpoint must be set when storage is SurrealDB: step pods run in other clusters and need the address of SurrealDB as they reach it" }}
+{{- end -}}
+- name: RIVERS_ARMADA_URL
+  value: {{ $a.url | quote }}
+- name: RIVERS_ARMADA_TLS
+  value: {{ $a.tls | quote }}
+{{- if $a.ca.existingSecret }}
+- name: RIVERS_ARMADA_CA_FILE
+  value: "/etc/rivers/armada-ca/{{ $a.ca.secretKey }}"
+- name: RIVERS_ARMADA_CA_SECRET_NAME
+  value: {{ $a.ca.existingSecret | quote }}
+{{- end }}
+{{- with $a.lookoutUrl }}
+- name: RIVERS_ARMADA_LOOKOUT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $a.workerSurrealEndpoint }}
+- name: RIVERS_ARMADA_WORKER_SURREAL_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- with $a.riversUrl }}
+- name: RIVERS_ARMADA_RIVERS_URL
+  value: {{ . | quote }}
+{{- end }}
+- name: RIVERS_ARMADA_AUTH_TYPE
+  value: {{ $type | quote }}
+{{- if has $type (list "basic" "bearer" "oidc") }}
+- name: RIVERS_ARMADA_AUTH_SECRET_NAME
+  value: {{ $a.auth.existingSecret | quote }}
+- name: RIVERS_ARMADA_AUTH_SECRET_KEY
+  value: {{ $a.auth.secretKey | quote }}
+{{- end }}
+{{- if eq $type "basic" }}
+- name: RIVERS_ARMADA_USERNAME
+  value: {{ required "armada.auth.username must be set for armada.auth.type basic" $a.auth.username | quote }}
+- name: RIVERS_ARMADA_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $a.auth.existingSecret | quote }}
+      key: {{ $a.auth.secretKey | quote }}
+{{- else if eq $type "bearer" }}
+- name: RIVERS_ARMADA_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $a.auth.existingSecret | quote }}
+      key: {{ $a.auth.secretKey | quote }}
+{{- else if eq $type "oidc" }}
+- name: RIVERS_ARMADA_OIDC_TOKEN_URL
+  value: {{ required "armada.auth.oidc.tokenUrl must be set for armada.auth.type oidc" $a.auth.oidc.tokenUrl | quote }}
+- name: RIVERS_ARMADA_OIDC_CLIENT_ID
+  value: {{ required "armada.auth.oidc.clientId must be set for armada.auth.type oidc" $a.auth.oidc.clientId | quote }}
+- name: RIVERS_ARMADA_OIDC_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ $a.auth.existingSecret | quote }}
+      key: {{ $a.auth.secretKey | quote }}
+{{- with $a.auth.oidc.scopes }}
+- name: RIVERS_ARMADA_OIDC_SCOPES
+  value: {{ join " " . | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
 {{- define "rivers.configMapName" -}}
 rivers-config
 {{- end -}}

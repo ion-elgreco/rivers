@@ -592,6 +592,14 @@ class Storage:
         """Return live pool info (limit + claimed/pending) for every pool."""
         ...
 
+    def get_armada_pools(self) -> dict[str, str]:
+        """Return the pools that Armada counts: pool key to floating resource.
+
+        These have no slots in rivers and are absent from
+        :meth:`get_all_pool_infos`.
+        """
+        ...
+
     def get_pool_info(self, pool_key: str) -> PoolInfo:
         """Return live pool info for a single pool — raises if the pool is unknown."""
         ...
