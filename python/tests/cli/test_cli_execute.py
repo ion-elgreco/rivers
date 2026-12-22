@@ -493,12 +493,13 @@ def test_execute_step_applies_the_records_config(resolved_tmp_path, monkeypatch)
     assert (resolved_tmp_path / "cfg_seen.txt").read_text() == "0.75 bronze"
 
 
-@pytest.mark.parametrize("status", ["Success", "Failure", "Canceled"])
-def test_execute_step_does_nothing_for_a_run_that_is_over(
+@pytest.mark.parametrize("status", ["Success", "Failure"])
+def test_execute_step_runs_whatever_status_an_earlier_step_left(
     resolved_tmp_path, monkeypatch, status
 ):
-    """A step pod can start long after its run ended, when it waited in an
-    external scheduler's queue. It must not run the step then."""
+    """Every step pod of a run writes the run's status when its own step
+    ends, so a later step pod finds "Success" or "Failure" there while the
+    run is still going. It must run its step all the same."""
     (resolved_tmp_path / f"defs_over_{status}.py").write_text(CONFIG_REPO_MODULE)
     store = _cloud_env(monkeypatch, resolved_tmp_path / f"storage_over_{status}")
     monkeypatch.setenv("RIVERS_SURREAL_ENDPOINT", "ws://unused")
@@ -516,8 +517,8 @@ def test_execute_step_does_nothing_for_a_run_that_is_over(
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "not executed" in result.output
-    assert not (resolved_tmp_path / "cfg_seen.txt").exists()
+    assert "not executed" not in result.output
+    assert (resolved_tmp_path / "cfg_seen.txt").exists()
 
 
 def test_execute_step_does_nothing_once_cancellation_is_requested(

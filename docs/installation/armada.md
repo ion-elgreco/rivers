@@ -126,7 +126,7 @@ See [`Executor.armada()`](../api-reference/executors.md#executorarmada) for ever
 
 - A run is one Armada **job set**, named after the run id. Each step attempt is one job in it.
 - A step that waits in Armada has a `StepQueued` event with the job's id, its queue and, when `armada.lookoutUrl` is set, a link to the job.
-- Cancelling a run, a run timing out, and deleting a `Run` all cancel its job set, in every queue it used. A step pod that starts after its run ended does nothing and exits.
+- Cancelling a run, a run timing out, and deleting a `Run` all cancel its job set, in every queue it used. A step pod that starts after its run was cancelled does nothing and exits.
 - If the run pod restarts, it resubmits its attempts under the same names (the job's `client_id`), so that Armada returns the jobs that already exist instead of starting new ones, and replays their events. Whether Armada also does this for a job that has already finished has not been verified; a step that already recorded its success is not resubmitted either way.
 
 ## Recommended queue retry policy

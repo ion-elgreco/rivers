@@ -299,7 +299,7 @@ def test_a_step_pod_leaves_pools_alone_when_its_run_pod_counts_them(
     }
 
 
-def test_pools_commands_say_which_pools_armada_manages(tmp_path):
+def test_pools_commands_say_which_pools_armada_manages(tmp_path, monkeypatch):
     """A pool that Armada counts has no slots in rivers. The CLI still lists
     it, says who manages it, and refuses to give it a rivers limit."""
     from typer.testing import CliRunner
@@ -316,7 +316,11 @@ def test_pools_commands_say_which_pools_armada_manages(tmp_path):
     )
     repo.resolve(storage=storage)
     assert storage.get_armada_pools() == {"warehouse": "rivers-warehouse"}
-    del repo, storage
+    # One open store per file: on Windows a second open fails on its lock.
+    monkeypatch.setattr(
+        "rivers.cli.pools.Storage",
+        type("OpenStore", (), {"embedded": staticmethod(lambda _path: storage)}),
+    )
 
     runner = CliRunner()
     listed = runner.invoke(app, ["pools", "list", "--storage-path", path])

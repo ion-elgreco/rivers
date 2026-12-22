@@ -171,9 +171,6 @@ def execute(
         raise typer.Exit(1)
 
 
-_FINISHED_RUN_STATUSES = frozenset({"Success", "Failure", "Canceled"})
-
-
 def _armada_attempt(storage, run_id: str, step_key: str, armada_run_id: str) -> int:
     """Which try of its Armada job this step pod is.
 
@@ -266,11 +263,11 @@ def execute_step(
             _armada_attempt(storage, run_id, step_key[0], armada_run_id)
         )
     # A step pod can start long after it was asked for: it may have waited in
-    # an external scheduler's queue while its run was cancelled or failed.
-    if record.status in _FINISHED_RUN_STATUSES or storage.is_cancelled(run_id):
-        typer.echo(
-            f"Step {label} not executed: run {run_id} is already over ({record.status})"
-        )
+    # an external scheduler's queue while its run was cancelled. The run's
+    # status says nothing here: every step pod of the run writes it when its
+    # own step ends.
+    if storage.is_cancelled(run_id):
+        typer.echo(f"Step {label} not executed: run {run_id} was cancelled")
         return
     try:
         _ = repo_obj.materialize(

@@ -69,9 +69,9 @@ for _ in $(seq 1 60); do
         created=1
         break
     fi
-    curl -fsS -X POST "${api}/v1/queue/${QUEUE}" \
+    curl -sS -X POST "${api}/v1/queue" \
         -H 'content-type: application/json' \
-        -d "{\"name\":\"${QUEUE}\",\"priorityFactor\":1}" >/dev/null 2>&1 || true
+        -d "{\"name\":\"${QUEUE}\",\"priorityFactor\":1}" >&2 || true
     sleep 3
 done
 if [ -z "${created}" ]; then
